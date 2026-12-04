@@ -18,6 +18,8 @@ func TestParseCommand(t *testing.T) {
 		{"  帮助  ", "帮助", nil},
 		{"", "", nil},
 		{"/daily off", "daily", []string{"off"}},
+		{"/help", "help", nil},
+		{"/HELP", "help", nil},
 	}
 	for _, c := range cases {
 		got := parseCommand(c.in)
@@ -123,5 +125,13 @@ func TestHelpText(t *testing.T) {
 	}
 	if !strings.Contains(helpText(false), "普通用户") {
 		t.Fatal("普通用户帮助应有提示")
+	}
+	for _, in := range []string{"/help", "help", "帮助", "菜单"} {
+		cfg := &Config{StatePath: filepath.Join(t.TempDir(), "state.json")}
+		s := defaultSettings(cfg)
+		reply := handleChat(cfg, &s, chatCtx{Kind: "user", Content: in})
+		if !strings.Contains(reply, "可用命令") {
+			t.Errorf("%q 应返回帮助，得到：%s", in, reply)
+		}
 	}
 }

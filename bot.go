@@ -134,7 +134,7 @@ func parseCommand(text string) command {
 
 var commandAlias = map[string]string{
 	"余额": "balance", "balance": "balance", "b": "balance",
-	"帮助": "help", "help": "help", "?": "help",
+	"帮助": "help", "help": "help", "?": "help", "h": "help", "menu": "help", "菜单": "help", "commands": "help",
 	"状态": "status", "status": "status",
 	"我是谁": "whoami", "whoami": "whoami", "id": "whoami",
 	"电费": "eth", "eth": "eth",
@@ -360,12 +360,12 @@ func statusText(cfg *Config, s *Settings, admin bool) string {
 }
 
 func helpText(admin bool) string {
-	h := `📖 可用命令
+	h := `📖 可用命令（带不带 / 都行）
 
-余额 —— 立即查一次电费/水费
-状态 —— 看当前设置
-我是谁 —— 看你的 ID（配置管理员用）
-帮助 —— 这条
+余额 / /balance —— 立即查一次电费/水费
+状态 / /status —— 看当前设置
+我是谁 / /whoami —— 看你的 ID（配置管理员用）
+帮助 / /help —— 这条
 
 管理员命令：
 /eth 8 —— 电费阈值 8 元
