@@ -78,6 +78,9 @@ QQ_ADMIN_OPENID=A96E4576...
 
 然后 `systemctl --user restart dormwatch-bot`。管理员在**群聊里**的 ID 是 `member_openid`（按群不同），私聊里是 `user_openid`，两者不通用——想两边都能管，就都填进去，逗号分隔。
 
+> 「余额」会回一张 960×720 的卡片图（电量/水量进度、阈值刻度、状态胶囊），需要中文字体：
+> `assets/NotoSansSC.ttf`，下载命令见 [assets/README.md](assets/README.md)。没有字体时只回文字。
+
 聊天里改的参数写到 `settings.json`，监控进程每轮重新读，机器人改完会顺手重启监控让它立刻生效。
 
 ## 部署到 Linux 服务器

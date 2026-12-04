@@ -17,6 +17,7 @@ type Config struct {
 	QQTargetType  string // group / user / channel
 	QQTargetID    string
 	QQAdminOpenID string // 逗号分隔，允许改参数的人
+	ChartFont     string // 余额图用的中文字体
 
 	// 二选一或都填：COOKIE 是 JSESSIONID（滑动过期，推荐），TOKEN 是 24h 的 JWT
 	Cookie string
@@ -74,6 +75,7 @@ func loadConfig() (*Config, error) {
 		QQTargetType:   strings.ToLower(env("QQ_TARGET_TYPE", "group")),
 		QQTargetID:     env("QQ_TARGET_ID", ""),
 		QQAdminOpenID:  env("QQ_ADMIN_OPENID", ""),
+		ChartFont:      env("CHART_FONT", "assets/NotoSansSC.ttf"),
 		Cookie:         env("COOKIE", ""),
 		Token:          strings.TrimPrefix(env("IIOT_TOKEN", ""), "Bearer "),
 		LocationID:     envInt("LOCATION_ID", 0),

@@ -29,6 +29,13 @@ func runBot(cfg *Config, hc *http.Client) {
 	settings := LoadSettings(cfg.SettingsPath, cfg)
 	settings.Apply(cfg)
 
+	var chart *chartRenderer
+	if r, err := newChartRenderer(cfg.ChartFont); err != nil {
+		log.Printf("余额图不可用（%v），只回文字", err)
+	} else {
+		chart = r
+	}
+
 	s, err := dialGateway(c)
 	if err != nil {
 		log.Fatalf("%v", err)
@@ -65,14 +72,27 @@ func runBot(cfg *Config, hc *http.Client) {
 				continue
 			}
 			log.Printf("收到消息：%s（%s）%q", ctx.UserID, ctx.Kind, oneLine(ctx.Content))
-			reply := handleChat(cfg, &settings, ctx)
-			if reply == "" {
+			text, img := handleChat(cfg, &settings, ctx, botDeps{chart: chart})
+
+			seq := 1
+			if len(img) > 0 {
+				if fi, err := c.UploadImage(ctx.Kind, ctx.ChatID, img); err != nil {
+					log.Printf("上传余额图失败：%v", err)
+				} else if err := c.ReplyImage(ctx.Kind, ctx.ChatID, ctx.MsgID, fi, 1); err != nil {
+					log.Printf("发送余额图失败：%v", err)
+				} else {
+					seq = 2
+					log.Printf("已发送余额图（%d KB）", len(img)/1024)
+				}
+			}
+
+			if text == "" {
 				continue
 			}
-			if err := c.Reply(ctx.Kind, ctx.ChatID, ctx.MsgID, reply); err != nil {
+			if err := c.ReplySeq(ctx.Kind, ctx.ChatID, ctx.MsgID, seq, text); err != nil {
 				log.Printf("回复失败：%v", err)
 			} else {
-				log.Printf("已回复 %d 字", len([]rune(reply)))
+				log.Printf("已回复 %d 字", len([]rune(text)))
 			}
 		}
 	}
@@ -144,11 +164,16 @@ var commandAlias = map[string]string{
 	"日报": "daily", "daily": "daily",
 }
 
-// handleChat 处理一条消息，返回要回复的文本（空字符串表示不回复）。
-func handleChat(cfg *Config, settings *Settings, ctx chatCtx) string {
+// botDeps 是处理命令时需要的额外依赖（目前只有图表渲染器）。
+type botDeps struct {
+	chart *chartRenderer
+}
+
+// handleChat 处理一条消息，返回要回复的文本和可选图片。
+func handleChat(cfg *Config, settings *Settings, ctx chatCtx, deps botDeps) (string, []byte) {
 	cmd := parseCommand(ctx.Content)
 	if cmd.name == "" {
-		return ""
+		return "", nil
 	}
 	if name, ok := commandAlias[cmd.name]; ok {
 		cmd.name = name
@@ -157,19 +182,19 @@ func handleChat(cfg *Config, settings *Settings, ctx chatCtx) string {
 	} else {
 		// 私聊里说别的话给个提示，群聊里不理
 		if ctx.Kind == "user" {
-			return "没看懂这条命令。发「帮助」看看能做什么。"
+			return "没看懂这条命令。发「帮助」看看能做什么。", nil
 		}
-		return ""
+		return "", nil
 	}
 
 	admin := isAdmin(cfg, ctx.UserID)
 
 	switch cmd.name {
 	case "balance":
-		return balanceText(cfg)
+		return balanceWithChart(cfg, deps)
 
 	case "help":
-		return helpText(admin)
+		return helpText(admin), nil
 
 	case "whoami":
 		role := "普通用户"
@@ -177,19 +202,19 @@ func handleChat(cfg *Config, settings *Settings, ctx chatCtx) string {
 			role = "管理员"
 		}
 		return fmt.Sprintf("你的 ID：\n%s\n\n类型：%s\n角色：%s\n\n（把这个 ID 填进 QQ_ADMIN_OPENID 就能获得管理权限）",
-			ctx.UserID, ctx.Kind, role)
+			ctx.UserID, ctx.Kind, role), nil
 
 	case "status":
-		return statusText(cfg, settings, admin)
+		return statusText(cfg, settings, admin), nil
 
 	case "eth", "wth", "margin", "interval", "daily":
 		if !admin {
-			return fmt.Sprintf("只有管理员能改参数。\n你的 ID：%s\n把它填进服务器 .env 的 QQ_ADMIN_OPENID，重启 bot 即可。", ctx.UserID)
+			return fmt.Sprintf("只有管理员能改参数。\n你的 ID：%s\n把它填进服务器 .env 的 QQ_ADMIN_OPENID，重启 bot 即可。", ctx.UserID), nil
 		}
-		return applySetting(cfg, settings, cmd)
+		return applySetting(cfg, settings, cmd), nil
 
 	default:
-		return helpText(admin)
+		return helpText(admin), nil
 	}
 }
 
@@ -332,11 +357,28 @@ func adminDesc(cfg *Config) string {
 	return fmt.Sprintf("%d 个", len(strings.Split(cfg.QQAdminOpenID, ",")))
 }
 
-func balanceText(cfg *Config) string {
+func balanceWithChart(cfg *Config, deps botDeps) (string, []byte) {
 	api := newAPIClient(cfg)
 	elec, elecErr := api.electricity()
 	water, waterErr := api.water()
-	return statusContent(cfg, elec, water, elecErr, waterErr)
+	text := statusContent(cfg, elec, water, elecErr, waterErr)
+
+	if deps.chart == nil {
+		return text, nil
+	}
+	var wv float64
+	remain := "-"
+	if waterErr == nil && water != nil {
+		wv = water.LeftMoney
+		remain = water.Remaining
+	}
+	img, err := deps.chart.Render(cfg.RoomName, elec, elecErr, wv, remain, waterErr,
+		cfg.ElecThreshold, cfg.WaterThreshold, time.Now())
+	if err != nil {
+		log.Printf("生成余额图失败：%v", err)
+		return text, nil
+	}
+	return text, img
 }
 
 func statusText(cfg *Config, s *Settings, admin bool) string {

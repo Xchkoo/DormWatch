@@ -132,6 +132,8 @@ QQ_TARGET_ID=A1B2C3D4E5F6...
 
 命令改的参数写到 `settings.json`，监控进程每轮读取；机器人改完会自动 `systemctl --user restart dormwatch`，所以立即生效。
 
+「余额」会先发一张余额卡片图（电费/水费进度条、阈值刻度、正常/偏低胶囊），再跟一条文字。图片需要中文字体 `assets/NotoSansSC.ttf`（`CHART_FONT` 可改），下载方式见 [assets/README.md](../assets/README.md)；没有字体时退化为纯文字。
+
 ### 3.2 COOKIE（电费登录态）
 
 1. 电脑浏览器打开校园物联网平台，用微信扫码登录；

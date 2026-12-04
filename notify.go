@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -172,27 +173,82 @@ func (c *qqClient) Send(text string) error {
 
 // Reply 被动回复某条消息（kind = user / group）。
 func (c *qqClient) Reply(kind, chatID, msgID, text string) error {
-	var path string
-	switch kind {
-	case "group":
-		path = "/v2/groups/" + chatID + "/messages"
-	case "user":
-		path = "/v2/users/" + chatID + "/messages"
-	default:
-		return fmt.Errorf("不支持回复类型 %q", kind)
+	return c.ReplySeq(kind, chatID, msgID, 1, text)
+}
+
+// ReplySeq 带序号地被动回复；同一条消息的多次回复要递增 seq。
+func (c *qqClient) ReplySeq(kind, chatID, msgID string, seq int, text string) error {
+	path, err := messagePath(kind, chatID)
+	if err != nil {
+		return err
 	}
 	for i, part := range splitMessage(text, 2000) {
 		payload := map[string]any{
 			"content":  part,
 			"msg_type": 0,
 			"msg_id":   msgID,
-			"msg_seq":  i + 1,
+			"msg_seq":  seq + i,
 		}
 		if _, err := c.api(http.MethodPost, path, payload); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+func messagePath(kind, chatID string) (string, error) {
+	switch kind {
+	case "group":
+		return "/v2/groups/" + chatID + "/messages", nil
+	case "user":
+		return "/v2/users/" + chatID + "/messages", nil
+	}
+	return "", fmt.Errorf("不支持回复类型 %q", kind)
+}
+
+// UploadImage 上传一张 PNG，返回 file_info，供富媒体消息引用。
+func (c *qqClient) UploadImage(kind, chatID string, data []byte) (string, error) {
+	var path string
+	switch kind {
+	case "group":
+		path = "/v2/groups/" + chatID + "/files"
+	case "user":
+		path = "/v2/users/" + chatID + "/files"
+	default:
+		return "", fmt.Errorf("不支持上传类型 %q", kind)
+	}
+	payload := map[string]any{
+		"file_type":    1, // 图片
+		"srv_send_msg": false,
+		"file_data":    base64.StdEncoding.EncodeToString(data),
+	}
+	raw, err := c.api(http.MethodPost, path, payload)
+	if err != nil {
+		return "", err
+	}
+	var r struct {
+		FileInfo string `json:"file_info"`
+	}
+	if err := json.Unmarshal(raw, &r); err != nil || r.FileInfo == "" {
+		return "", fmt.Errorf("上传图片返回异常：%s", strings.TrimSpace(string(raw)))
+	}
+	return r.FileInfo, nil
+}
+
+// ReplyImage 被动回复一张已上传的图片。
+func (c *qqClient) ReplyImage(kind, chatID, msgID, fileInfo string, seq int) error {
+	path, err := messagePath(kind, chatID)
+	if err != nil {
+		return err
+	}
+	payload := map[string]any{
+		"msg_type": 7,
+		"media":    map[string]string{"file_info": fileInfo},
+		"msg_id":   msgID,
+		"msg_seq":  seq,
+	}
+	_, err = c.api(http.MethodPost, path, payload)
+	return err
 }
 
 func splitMessage(s string, limit int) []string {

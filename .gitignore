@@ -1,8 +1,13 @@
 .env
 state.json
 state.json.tmp
+settings.json
+settings.json.tmp
 probe.log
 monitor.log
 dormwatch
 dormwatch.exe
 dormwatch-linux-*
+assets/*.ttf
+assets/*.ttc
+assets/*.otf

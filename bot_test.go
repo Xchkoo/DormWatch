@@ -103,17 +103,17 @@ func TestHandleChatWhoamiAndAdminGate(t *testing.T) {
 	cfg := &Config{QQAdminOpenID: "ADMIN1", StatePath: filepath.Join(t.TempDir(), "state.json")}
 	s := defaultSettings(cfg)
 
-	reply := handleChat(cfg, &s, chatCtx{Kind: "user", UserID: "U1", Content: "我是谁"})
+	reply, _ := handleChat(cfg, &s, chatCtx{Kind: "user", UserID: "U1", Content: "我是谁"}, botDeps{})
 	if !strings.Contains(reply, "U1") || !strings.Contains(reply, "普通用户") {
 		t.Fatalf("whoami 回复不对：%s", reply)
 	}
 
-	reply = handleChat(cfg, &s, chatCtx{Kind: "user", UserID: "U1", Content: "/eth 8"})
+	reply, _ = handleChat(cfg, &s, chatCtx{Kind: "user", UserID: "U1", Content: "/eth 8"}, botDeps{})
 	if !strings.Contains(reply, "只有管理员") {
 		t.Fatalf("非管理员应被拒绝：%s", reply)
 	}
 
-	reply = handleChat(cfg, &s, chatCtx{Kind: "user", UserID: "ADMIN1", Content: "状态"})
+	reply, _ = handleChat(cfg, &s, chatCtx{Kind: "user", UserID: "ADMIN1", Content: "状态"}, botDeps{})
 	if !strings.Contains(reply, "当前设置") {
 		t.Fatalf("状态回复不对：%s", reply)
 	}
@@ -129,7 +129,7 @@ func TestHelpText(t *testing.T) {
 	for _, in := range []string{"/help", "help", "帮助", "菜单"} {
 		cfg := &Config{StatePath: filepath.Join(t.TempDir(), "state.json")}
 		s := defaultSettings(cfg)
-		reply := handleChat(cfg, &s, chatCtx{Kind: "user", Content: in})
+		reply, _ := handleChat(cfg, &s, chatCtx{Kind: "user", Content: in}, botDeps{})
 		if !strings.Contains(reply, "可用命令") {
 			t.Errorf("%q 应返回帮助，得到：%s", in, reply)
 		}
