@@ -11,7 +11,11 @@ import (
 )
 
 type Config struct {
-	WebhookKey string
+	// Telegram 推送
+	TelegramToken  string
+	TelegramChatID string
+	TelegramProxy  string
+
 	// 二选一或都填：COOKIE 是 JSESSIONID（滑动过期，推荐），TOKEN 是 24h 的 JWT
 	Cookie string
 	Token  string
@@ -27,9 +31,8 @@ type Config struct {
 	WaterThreshold float64
 	ResetMargin    float64
 
-	Interval   time.Duration
-	DailyHour  int
-	MentionAll bool
+	Interval  time.Duration
+	DailyHour int
 
 	StatePath string
 	ProbeLog  string
@@ -37,6 +40,7 @@ type Config struct {
 	Once      bool
 	Ping      bool
 	Probe     bool
+	TGID      bool
 }
 
 func loadConfig() (*Config, error) {
@@ -44,22 +48,25 @@ func loadConfig() (*Config, error) {
 
 	once := flag.Bool("once", false, "只跑一轮就退出（配合 cron）")
 	dry := flag.Bool("dry-run", false, "只打印消息，不真的发送")
-	ping := flag.Bool("ping", false, "发一条测试消息验证 webhook")
+	ping := flag.Bool("ping", false, "发一条测试消息验证 Telegram 配置")
 	flag.Parse()
 
 	// 子命令写在哪儿都认：`dormwatch probe`、`dormwatch --once probe` 都行
-	probe := false
-	if len(os.Args) > 1 {
+	hasCmd := func(name string) bool {
 		for _, a := range os.Args[1:] {
-			if a == "probe" {
-				probe = true
-				break
+			if a == name {
+				return true
 			}
 		}
+		return false
 	}
+	probe := hasCmd("probe")
+	tgid := hasCmd("tg-id")
 
 	cfg := &Config{
-		WebhookKey:     normalizeWebhookKey(env("WEBHOOK_KEY", "")),
+		TelegramToken:  env("TELEGRAM_BOT_TOKEN", ""),
+		TelegramChatID: env("TELEGRAM_CHAT_ID", ""),
+		TelegramProxy:  env("TELEGRAM_PROXY", ""),
 		Cookie:         env("COOKIE", ""),
 		Token:          strings.TrimPrefix(env("IIOT_TOKEN", ""), "Bearer "),
 		LocationID:     envInt("LOCATION_ID", 0),
@@ -71,17 +78,34 @@ func loadConfig() (*Config, error) {
 		ResetMargin:    envFloat("RESET_MARGIN", 2),
 		Interval:       time.Duration(envInt("INTERVAL_SECS", 1500)) * time.Second,
 		DailyHour:      envInt("DAILY_REPORT_HOUR", -1),
-		MentionAll:     envBool("MENTION_ALL", false),
 		StatePath:      env("STATE_PATH", "state.json"),
 		ProbeLog:       env("PROBE_LOG", "probe.log"),
 		DryRun:         *dry,
 		Once:           *once,
 		Ping:           *ping,
 		Probe:          probe,
+		TGID:           tgid,
+	}
+	if base := env("TELEGRAM_API_BASE", ""); base != "" {
+		telegramAPIBase = strings.TrimRight(base, "/")
+	}
+
+	// --ping / tg-id 只关心推送通道，不需要校园凭证
+	if cfg.Ping {
+		if cfg.TelegramToken == "" || cfg.TelegramChatID == "" {
+			return nil, fmt.Errorf("--ping 需要 TELEGRAM_BOT_TOKEN 和 TELEGRAM_CHAT_ID（获取方法见 docs/USAGE.md）")
+		}
+		return cfg, nil
+	}
+	if cfg.TGID {
+		if cfg.TelegramToken == "" {
+			return nil, fmt.Errorf("tg-id 需要 TELEGRAM_BOT_TOKEN")
+		}
+		return cfg, nil
 	}
 
 	if cfg.Probe {
-		// 体检模式：只要求有能用的凭证，不需要 webhook
+		// 体检模式：只要求有能用的凭证，不需要 Telegram
 		if cfg.AliUserID == "" && cfg.Cookie == "" && cfg.Token == "" {
 			return nil, fmt.Errorf("probe 需要 ALI_USER_ID 或 COOKIE/IIOT_TOKEN")
 		}
@@ -100,8 +124,8 @@ func loadConfig() (*Config, error) {
 	if cfg.WaterAddr == "" {
 		return nil, fmt.Errorf("请填写 WATER_ADDR（水表所在房间，格式如 北X舍Y楼Z室）")
 	}
-	if !cfg.Ping && !cfg.DryRun && cfg.WebhookKey == "" {
-		return nil, fmt.Errorf("请先填写 WEBHOOK_KEY（企业微信群机器人 key）")
+	if !cfg.DryRun && (cfg.TelegramToken == "" || cfg.TelegramChatID == "") {
+		return nil, fmt.Errorf("请填写 TELEGRAM_BOT_TOKEN 和 TELEGRAM_CHAT_ID（获取方法见 docs/USAGE.md）")
 	}
 	if cfg.DailyHour > 23 {
 		return nil, fmt.Errorf("DAILY_REPORT_HOUR 只能是 -1（关闭）到 23")
@@ -111,20 +135,6 @@ func loadConfig() (*Config, error) {
 		cfg.Interval = 5 * time.Minute
 	}
 	return cfg, nil
-}
-
-// normalizeWebhookKey 允许把整条 webhook 地址直接粘进 WEBHOOK_KEY。
-// 群机器人设置页给的是 https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=xxx，
-// 只填 xxx 才对；这里统一兜一下，省得 93000 invalid webhook url。
-func normalizeWebhookKey(s string) string {
-	s = strings.TrimSpace(s)
-	if i := strings.Index(s, "key="); i >= 0 {
-		s = s[i+len("key="):]
-		if j := strings.IndexAny(s, "&#"); j >= 0 {
-			s = s[:j]
-		}
-	}
-	return strings.TrimSpace(s)
 }
 
 // loadDotEnv 读取 KEY=VALUE 格式，已存在的环境变量优先（方便 systemd EnvironmentFile 覆盖）
@@ -172,16 +182,6 @@ func envInt(key string, def int) int {
 func envFloat(key string, def float64) float64 {
 	if v, err := strconv.ParseFloat(env(key, ""), 64); err == nil {
 		return v
-	}
-	return def
-}
-
-func envBool(key string, def bool) bool {
-	switch strings.ToLower(env(key, "")) {
-	case "1", "true", "yes", "on":
-		return true
-	case "0", "false", "no", "off":
-		return false
 	}
 	return def
 }

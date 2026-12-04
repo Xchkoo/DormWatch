@@ -1,6 +1,6 @@
 # DormWatch
 
-> 宿舍电费 / 水费余额监控，低余额往企业微信群推预警。
+> 宿舍电费 / 水费余额监控，低余额往 Telegram 推预警。
 
 Go 标准库实现，**零第三方依赖**，编译出来就是一个静态二进制，扔到服务器上就能跑。
 
@@ -11,7 +11,7 @@ Go 标准库实现，**零第三方依赖**，编译出来就是一个静态二�
 ## 能干什么
 
 - 每 25 分钟查一次电费（实时）和水费（每天 00:00 更新）
-- 电费低于阈值 / 水费低于阈值 → 企业微信群机器人推 markdown，可选 @所有人
+- 电费低于阈值 / 水费低于阈值 → Telegram 机器人推一条 HTML 消息
 - 余额回升后自动重置告警，不会反复刷屏
 - 可选每天定时发一条余额日报
 - 连续 3 轮查询失败 → 推一条「监控失效，去更新 COOKIE」，不会静默死掉
@@ -21,10 +21,31 @@ Go 标准库实现，**零第三方依赖**，编译出来就是一个静态二�
 
 ```bash
 cp .env.example .env
-# 填 WEBHOOK_KEY、COOKIE
+# 1) @BotFather /newbot 拿 token → TELEGRAM_BOT_TOKEN
+# 2) 给机器人发一条 /start，然后 ./dormwatch tg-id 查 chat id → TELEGRAM_CHAT_ID
+# 3) 填 COOKIE / LOCATION_ID / ALI_USER_ID / WATER_ADDR
 ./dormwatch --once --dry-run     # 只打印，不发消息、不改状态
-./dormwatch --ping               # 发一条测试消息，验证 webhook
+./dormwatch --ping               # 发一条测试消息，验证 Telegram
 ```
+
+## Telegram 机器人怎么建
+
+1. Telegram 搜 **@BotFather** → 发 `/newbot` → 起个名字（如 `DormWatch`）和用户名（如 `DormWatch_Notify_Bot`）；
+2. BotFather 返回的 token 填进 `TELEGRAM_BOT_TOKEN`；
+3. 在 Telegram 里给机器人发一条 `/start`（想发到群就把它拉进群，随便 @ 一次）；
+4. 跑 `./dormwatch tg-id`，它会调 `getMe`/`getUpdates` 把能看到的会话 ID 列出来；
+5. 把 ID 填进 `TELEGRAM_CHAT_ID`，再 `./dormwatch --ping` 验证。
+
+> 群组的 chat id 是负数，直接复制。机器人只能给「先跟它说过话」的会话发消息，所以第 3 步不能省。
+
+## 国内服务器连不上 Telegram 怎么办
+
+`api.telegram.org` 在国内服务器上经常直接超时（TCP 443 被阻断），日志里会是 `dial tcp ... i/o timeout`。两个办法：
+
+- **走代理**：`TELEGRAM_PROXY=socks5://127.0.0.1:1080`（也支持 `http://`、`https://`）；
+- **自建反代**：把 `TELEGRAM_API_BASE` 指向自己的反代或 Cloudflare Worker（如 `https://tg.example.com`），由它转发到 `api.telegram.org`。
+
+> token 会经过这个代理/反代，别用不可信的公共中转。
 
 ## 部署到 Linux 服务器
 
@@ -73,15 +94,18 @@ journalctl --user -u dormwatch -f
 
 ## 配置项
 
-必填 5 个，其余都有默认值：
+必填 6 个，其余都有默认值：
 
 | 变量 | 说明 |
 |---|---|
-| `WEBHOOK_KEY` | 企业微信群机器人 key |
+| `TELEGRAM_BOT_TOKEN` | @BotFather 创建机器人后返回的 token |
+| `TELEGRAM_CHAT_ID` | 接收消息的会话 ID（`./dormwatch tg-id` 可查） |
 | `COOKIE` | `JSESSIONID=...`（推荐；与 `IIOT_TOKEN` 二选一） |
 | `LOCATION_ID` | 房间**节点 ID**（不是房间号） |
 | `ALI_USER_ID` | 支付宝 userId，水费登录用 |
 | `WATER_ADDR` | 水表所在房间，如 `北X舍Y楼Z室` |
+
+可选参数（阈值、间隔、`TELEGRAM_PROXY` 等）见 **[docs/USAGE.md](docs/USAGE.md)**。
 
 每一项**怎么获取**、可选参数怎么调、出问题怎么查，见 **[docs/USAGE.md](docs/USAGE.md)**。
 

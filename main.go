@@ -16,13 +16,21 @@ func main() {
 	if err != nil {
 		log.Fatalf("配置错误：%v", err)
 	}
-	hc := &http.Client{Timeout: 15 * time.Second}
+	hc, err := newNotifyClient(cfg)
+	if err != nil {
+		log.Fatalf("配置错误：%v", err)
+	}
 
 	if cfg.Ping {
-		if err := sendMarkdown(hc, cfg.WebhookKey, "## ✅ 余额监控已联通\n\n> 这是一条测试消息，收到说明 webhook 没问题", cfg.MentionAll); err != nil {
+		if err := sendTelegram(hc, cfg, "<b>✅ 余额监控已联通</b>\n\n这是一条测试消息，收到说明 Telegram 推送没问题。"); err != nil {
 			log.Fatalf("发送失败：%v", err)
 		}
 		log.Println("测试消息已发送")
+		return
+	}
+
+	if cfg.TGID {
+		runTelegramID(cfg, hc)
 		return
 	}
 
@@ -184,68 +192,75 @@ func deliver(cfg *Config, hc *http.Client, content string) (bool, error) {
 		log.Printf("---- DRY RUN ----\n%s\n-----------------", content)
 		return false, nil
 	}
-	if err := sendMarkdown(hc, cfg.WebhookKey, content, cfg.MentionAll); err != nil {
+	if err := sendTelegram(hc, cfg, content); err != nil {
 		return false, err
 	}
 	log.Printf("已推送：%s", firstLine(content))
 	return true, nil
 }
 
+var htmlEscaper = strings.NewReplacer("&", "&amp;", "<", "&lt;", ">", "&gt;")
+
+func esc(s string) string { return htmlEscaper.Replace(s) }
+
 func alertContent(cfg *Config, kind string, value, threshold float64) string {
 	var b strings.Builder
-	b.WriteString("## ⚠️ 宿舍余额预警\n\n")
-	fmt.Fprintf(&b, "> 房间：%s\n", cfg.RoomName)
+	b.WriteString("<b>⚠️ 宿舍余额预警</b>\n\n")
+	fmt.Fprintf(&b, "房间：%s\n", esc(cfg.RoomName))
 	if kind == "电费" {
-		fmt.Fprintf(&b, "> 电费：<font color=\"warning\">**%.2f 元**</font>（阈值 %.2f 元）\n", value, threshold)
+		fmt.Fprintf(&b, "电费：<b>%.2f 元</b>（阈值 %.2f 元）\n", value, threshold)
 	} else {
-		fmt.Fprintf(&b, "> 水费：<font color=\"warning\">**%.2f 元**</font>（阈值 %.2f 元）\n", value, threshold)
+		fmt.Fprintf(&b, "水费：<b>%.2f 元</b>（阈值 %.2f 元）\n", value, threshold)
 	}
-	fmt.Fprintf(&b, "> 时间：%s\n", time.Now().Format("2006-01-02 15:04:05"))
-	b.WriteString("\n> 记得及时充值，断电/断水就麻烦了")
+	fmt.Fprintf(&b, "时间：%s\n", time.Now().Format("2006-01-02 15:04:05"))
+	b.WriteString("\n记得及时充值，断电/断水就麻烦了")
 	return b.String()
 }
 
 func dailyContent(cfg *Config, elec float64, w *Water) string {
 	var b strings.Builder
-	b.WriteString("## 🏠 宿舍余额日报\n\n")
-	fmt.Fprintf(&b, "> 房间：%s\n", cfg.RoomName)
-	fmt.Fprintf(&b, "> 电费：**%.2f 元**\n", elec)
+	b.WriteString("<b>🏠 宿舍余额日报</b>\n\n")
+	fmt.Fprintf(&b, "房间：%s\n", esc(cfg.RoomName))
+	fmt.Fprintf(&b, "电费：<b>%.2f 元</b>\n", elec)
 	if w != nil {
-		fmt.Fprintf(&b, "> 水费：**%.2f 元**｜剩余 %s m³｜%s（%s 更新）\n", w.LeftMoney, w.Remaining, w.Status, w.UpdatedAt)
+		fmt.Fprintf(&b, "水费：<b>%.2f 元</b>｜剩余 %s m³｜%s（%s 更新）\n",
+			w.LeftMoney, esc(w.Remaining), esc(w.Status), esc(w.UpdatedAt))
 	} else {
-		b.WriteString("> 水费：查询失败\n")
+		b.WriteString("水费：查询失败\n")
 	}
-	fmt.Fprintf(&b, "> 时间：%s\n", time.Now().Format("2006-01-02 15:04:05"))
+	fmt.Fprintf(&b, "时间：%s\n", time.Now().Format("2006-01-02 15:04:05"))
 	return b.String()
 }
 
 // statusContent 没有告警时也让人看到当前数值（dry-run / 手动检查用）
 func statusContent(cfg *Config, elec float64, w *Water, elecErr, waterErr error) string {
 	var b strings.Builder
-	b.WriteString("## 📊 当前状态\n\n")
-	fmt.Fprintf(&b, "> 房间：%s\n", cfg.RoomName)
+	b.WriteString("<b>📊 当前状态</b>\n\n")
+	fmt.Fprintf(&b, "房间：%s\n", esc(cfg.RoomName))
 	if elecErr == nil {
-		fmt.Fprintf(&b, "> 电费：**%.2f 元**（阈值 %.2f）\n", elec, cfg.ElecThreshold)
+		fmt.Fprintf(&b, "电费：<b>%.2f 元</b>（阈值 %.2f）\n", elec, cfg.ElecThreshold)
 	} else {
-		b.WriteString("> 电费：查询失败\n")
+		b.WriteString("电费：查询失败\n")
 	}
 	if waterErr == nil && w != nil {
-		fmt.Fprintf(&b, "> 水费：**%.2f 元**｜剩余 %s m³（阈值 %.2f）\n", w.LeftMoney, w.Remaining, cfg.WaterThreshold)
+		fmt.Fprintf(&b, "水费：<b>%.2f 元</b>｜剩余 %s m³（阈值 %.2f）\n",
+			w.LeftMoney, esc(w.Remaining), cfg.WaterThreshold)
 	} else {
-		b.WriteString("> 水费：查询失败\n")
+		b.WriteString("水费：查询失败\n")
 	}
-	fmt.Fprintf(&b, "> 时间：%s\n", time.Now().Format("2006-01-02 15:04:05"))
+	fmt.Fprintf(&b, "时间：%s\n", time.Now().Format("2006-01-02 15:04:05"))
 	return b.String()
 }
 
 func failureContent(cfg *Config, count int, lastErr string) string {
 	var b strings.Builder
-	b.WriteString("## ❌ 余额监控失效\n\n")
-	fmt.Fprintf(&b, "> 房间：%s\n", cfg.RoomName)
-	fmt.Fprintf(&b, "> 连续失败：%d 次\n", count)
-	fmt.Fprintf(&b, "> 最后错误：%s\n", lastErr)
-	fmt.Fprintf(&b, "> 时间：%s\n", time.Now().Format("2006-01-02 15:04:05"))
-	b.WriteString("\n> 处理：在浏览器重新扫码登录校园平台，把新的 `COOKIE` 填进服务器 `.env`，然后 `sudo systemctl restart dormwatch`")
+	b.WriteString("<b>❌ 余额监控失效</b>\n\n")
+	fmt.Fprintf(&b, "房间：%s\n", esc(cfg.RoomName))
+	fmt.Fprintf(&b, "连续失败：%d 次\n", count)
+	fmt.Fprintf(&b, "最后错误：<code>%s</code>\n", esc(lastErr))
+	fmt.Fprintf(&b, "时间：%s\n", time.Now().Format("2006-01-02 15:04:05"))
+	b.WriteString("\n处理：重新扫码登录校园平台，把新的 COOKIE 填进服务器 <code>.env</code>，然后重启：\n")
+	b.WriteString("<code>sudo systemctl restart dormwatch</code>")
 	return b.String()
 }
 

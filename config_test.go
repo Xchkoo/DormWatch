@@ -37,31 +37,6 @@ func TestEnvString(t *testing.T) {
 	}
 }
 
-func TestEnvBool(t *testing.T) {
-	cases := []struct {
-		in   string
-		def  bool
-		want bool
-	}{
-		{"1", false, true},
-		{"true", false, true},
-		{"YES", false, true},
-		{"On", false, true},
-		{"0", true, false},
-		{"false", true, false},
-		{"no", true, false},
-		{"off", true, false},
-		{"garbage", true, true},
-		{"garbage", false, false},
-	}
-	for _, c := range cases {
-		t.Setenv("DW_TEST_BOOL", c.in)
-		if got := envBool("DW_TEST_BOOL", c.def); got != c.want {
-			t.Errorf("envBool(%q, %v) = %v，期望 %v", c.in, c.def, got, c.want)
-		}
-	}
-}
-
 func TestEnvNumber(t *testing.T) {
 	t.Setenv("DW_TEST_NUM", "42")
 	if got := envInt("DW_TEST_NUM", 7); got != 42 {
@@ -77,21 +52,6 @@ func TestEnvNumber(t *testing.T) {
 	}
 	if got := envFloat("DW_TEST_NUM", 2.5); got != 2.5 {
 		t.Fatalf("非法数字应回退默认值，得到 %v", got)
-	}
-}
-
-func TestNormalizeWebhookKey(t *testing.T) {
-	const key = "07ad566b-1111-2222-3333-444455556666"
-	cases := []struct{ in, want string }{
-		{key, key},
-		{"  " + key + "  ", key},
-		{"https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=" + key, key},
-		{"https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=" + key + "&foo=1", key},
-	}
-	for _, c := range cases {
-		if got := normalizeWebhookKey(c.in); got != c.want {
-			t.Errorf("normalizeWebhookKey(%q) = %q，期望 %q", c.in, got, c.want)
-		}
 	}
 }
 
