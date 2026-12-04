@@ -1,0 +1,14 @@
+[Unit]
+Description=DormWatch QQ 机器人（聊天命令）
+
+[Service]
+Type=simple
+WorkingDirectory=%h/DormWatch
+ExecStart=%h/DormWatch/dormwatch bot
+Restart=always
+RestartSec=30
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=default.target

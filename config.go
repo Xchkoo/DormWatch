@@ -12,10 +12,11 @@ import (
 
 type Config struct {
 	// QQ 机器人推送
-	QQAppID      string
-	QQAppSecret  string
-	QQTargetType string // group / user / channel
-	QQTargetID   string
+	QQAppID       string
+	QQAppSecret   string
+	QQTargetType  string // group / user / channel
+	QQTargetID    string
+	QQAdminOpenID string // 逗号分隔，允许改参数的人
 
 	// 二选一或都填：COOKIE 是 JSESSIONID（滑动过期，推荐），TOKEN 是 24h 的 JWT
 	Cookie string
@@ -35,13 +36,15 @@ type Config struct {
 	Interval  time.Duration
 	DailyHour int
 
-	StatePath string
-	ProbeLog  string
-	DryRun    bool
-	Once      bool
-	Ping      bool
-	Probe     bool
-	Listen    bool
+	StatePath    string
+	ProbeLog     string
+	SettingsPath string
+	DryRun       bool
+	Once         bool
+	Ping         bool
+	Probe        bool
+	Listen       bool
+	Bot          bool
 }
 
 func loadConfig() (*Config, error) {
@@ -63,12 +66,14 @@ func loadConfig() (*Config, error) {
 	}
 	probe := hasCmd("probe")
 	listen := hasCmd("qq-listen")
+	bot := hasCmd("bot")
 
 	cfg := &Config{
 		QQAppID:        env("QQ_APP_ID", ""),
 		QQAppSecret:    env("QQ_APP_SECRET", ""),
 		QQTargetType:   strings.ToLower(env("QQ_TARGET_TYPE", "group")),
 		QQTargetID:     env("QQ_TARGET_ID", ""),
+		QQAdminOpenID:  env("QQ_ADMIN_OPENID", ""),
 		Cookie:         env("COOKIE", ""),
 		Token:          strings.TrimPrefix(env("IIOT_TOKEN", ""), "Bearer "),
 		LocationID:     envInt("LOCATION_ID", 0),
@@ -82,11 +87,13 @@ func loadConfig() (*Config, error) {
 		DailyHour:      envInt("DAILY_REPORT_HOUR", -1),
 		StatePath:      env("STATE_PATH", "state.json"),
 		ProbeLog:       env("PROBE_LOG", "probe.log"),
+		SettingsPath:   env("SETTINGS_PATH", "settings.json"),
 		DryRun:         *dry,
 		Once:           *once,
 		Ping:           *ping,
 		Probe:          probe,
 		Listen:         listen,
+		Bot:            bot,
 	}
 	if base := env("QQ_API_BASE", ""); base != "" {
 		qqAPIBase = strings.TrimRight(base, "/")
@@ -112,6 +119,12 @@ func loadConfig() (*Config, error) {
 	if cfg.Listen {
 		if cfg.QQAppID == "" || cfg.QQAppSecret == "" {
 			return nil, fmt.Errorf("qq-listen 需要 QQ_APP_ID 和 QQ_APP_SECRET")
+		}
+		return cfg, nil
+	}
+	if cfg.Bot {
+		if cfg.QQAppID == "" || cfg.QQAppSecret == "" {
+			return nil, fmt.Errorf("bot 需要 QQ_APP_ID 和 QQ_APP_SECRET")
 		}
 		return cfg, nil
 	}

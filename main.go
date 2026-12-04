@@ -31,12 +31,18 @@ func main() {
 		return
 	}
 
+	if cfg.Bot {
+		runBot(cfg, hc)
+		return
+	}
+
 	if cfg.Probe {
 		runProbe(cfg, hc)
 		return
 	}
 
 	st := LoadState(cfg.StatePath)
+	LoadSettings(cfg.SettingsPath, cfg).Apply(cfg)
 
 	if cfg.Once {
 		if err := runOnce(cfg, hc, st); err != nil {
@@ -50,6 +56,8 @@ func main() {
 		cfg.Interval, cfg.ElecThreshold, cfg.WaterThreshold, cfg.RoomName)
 
 	for {
+		// 每轮重新读一次 settings.json，聊天里改的参数下一轮就生效
+		LoadSettings(cfg.SettingsPath, cfg).Apply(cfg)
 		if err := runOnce(cfg, hc, st); err != nil {
 			log.Printf("本轮失败：%v", err)
 		}

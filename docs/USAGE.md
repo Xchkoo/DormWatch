@@ -70,6 +70,8 @@ cp .env.example .env
 | `INTERVAL_SECS` | `1500` | 轮询间隔（秒），低于 300 会被强制改成 300 |
 | `DAILY_REPORT_HOUR` | `9` | 每天几点发日报；`-1` 关闭 |
 | `QQ_API_BASE` | `https://api.sgroup.qq.com` | 改成 `https://sandbox.api.sgroup.qq.com` 用沙箱 |
+| `QQ_ADMIN_OPENID` | 空 | 允许在聊天里改参数的人，逗号分隔；先发「我是谁」拿 ID |
+| `SETTINGS_PATH` | `settings.json` | 聊天里改的参数存这里 |
 | `STATE_PATH` | `state.json` | 去重状态文件 |
 | `PROBE_LOG` | `probe.log` | `probe` 子命令的日志 |
 
@@ -111,6 +113,24 @@ QQ_TARGET_ID=A1B2C3D4E5F6...
 > 如果机器人刚被拉进群但没有任何 @，`GROUP_ADD_ROBOT` 事件也会打印 group_openid。
 
 > 主动推送需要群主授权；没开的话发消息会报 `40034105 主动消息发送失败，无权限`。
+
+### 3.1.1 聊天命令与管理员
+
+`./dormwatch bot` 常驻后，机器人会在私聊/群 @ 时响应：
+
+| 命令 | 权限 | 说明 |
+|---|---|---|
+| `余额` | 所有人 | 实时查询 |
+| `状态` | 所有人 | 当前设置 |
+| `我是谁` | 所有人 | 返回你的 openid |
+| `帮助` | 所有人 | 命令列表 |
+| `/eth 8` `/wth 3` `/margin 2` | 管理员 | 阈值/回差 |
+| `/interval 600` | 管理员 | 轮询间隔（>=300 秒） |
+| `/daily 9` `/daily off` | 管理员 | 日报 |
+
+管理员 ID 填 `QQ_ADMIN_OPENID`：私聊是 `user_openid`，群聊是 `member_openid`（每个群不同），多个用逗号隔开。改完重启 bot 生效。
+
+命令改的参数写到 `settings.json`，监控进程每轮读取；机器人改完会自动 `systemctl --user restart dormwatch`，所以立即生效。
 
 ### 3.2 COOKIE（电费登录态）
 
@@ -210,6 +230,7 @@ curl -s -X POST "https://<水费域名>/prod-api/shbusiness/getDeviceMoney" \
 | `./dormwatch --once --dry-run` | 打印当前状态，不发送、不改 `state.json` |
 | `./dormwatch --ping` | 发一条测试消息，验证 QQ 机器人 |
 | `./dormwatch qq-listen` | 连 QQ 网关，打印群/单聊 openid 或频道 channel_id |
+| `./dormwatch bot` | 常驻聊天机器人：查余额、改阈值（需配合 systemd） |
 | `./dormwatch probe` | 体检凭证：电费/水费各测一次，写 `probe.log`，不发送 |
 
 > `--dry-run` 走完整的查询和判断流程，但既不推消息，也不写 `state.json`，所以可以随时跑、不会把告警或日报标记成“已发送”。
@@ -252,6 +273,7 @@ cp deploy/user/* ~/.config/systemd/user/
 loginctl enable-linger "$USER"
 systemctl --user daemon-reload
 systemctl --user enable --now dormwatch.service dormwatch-probe.timer
+systemctl --user enable --now dormwatch-bot.service   # 聊天机器人（可选）
 journalctl --user -u dormwatch -f
 ```
 
