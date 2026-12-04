@@ -1,0 +1,247 @@
+package main
+
+import (
+	"fmt"
+	"log"
+	"net/http"
+	"os"
+	"strings"
+	"time"
+)
+
+func main() {
+	log.SetFlags(log.LstdFlags)
+
+	cfg, err := loadConfig()
+	if err != nil {
+		log.Fatalf("配置错误：%v", err)
+	}
+	hc := &http.Client{Timeout: 15 * time.Second}
+
+	if cfg.Ping {
+		if err := sendMarkdown(hc, cfg.WebhookKey, "## ✅ 余额监控已联通\n\n> 这是一条测试消息，收到说明 webhook 没问题", cfg.MentionAll); err != nil {
+			log.Fatalf("发送失败：%v", err)
+		}
+		log.Println("测试消息已发送")
+		return
+	}
+
+	if cfg.Probe {
+		runProbe(cfg, hc)
+		return
+	}
+
+	st := LoadState(cfg.StatePath)
+
+	if cfg.Once {
+		if err := runOnce(cfg, hc, st); err != nil {
+			log.Printf("本轮失败：%v", err)
+			os.Exit(1)
+		}
+		return
+	}
+
+	log.Printf("启动｜间隔 %s｜电费 < %.2f 告警｜水费 < %.2f 告警｜房间 %s",
+		cfg.Interval, cfg.ElecThreshold, cfg.WaterThreshold, cfg.RoomName)
+
+	for {
+		if err := runOnce(cfg, hc, st); err != nil {
+			log.Printf("本轮失败：%v", err)
+		}
+		sleep := cfg.Interval + jitter()
+		log.Printf("下次查询 %s 后", sleep.Truncate(time.Second))
+		time.Sleep(sleep)
+	}
+}
+
+func runOnce(cfg *Config, hc *http.Client, st *State) error {
+	api := newAPIClient(cfg)
+	elec, elecErr := api.electricity()
+	water, waterErr := api.water()
+
+	if elecErr != nil {
+		log.Printf("电费查询失败：%v", elecErr)
+	}
+	if waterErr != nil {
+		log.Printf("水费查询失败：%v", waterErr)
+	}
+
+	// 两个都挂 = 大概率登录态失效，连续 3 次才吵一次
+	if elecErr != nil && waterErr != nil {
+		st.FailCount++
+		today := time.Now().Format("2006-01-02")
+		if st.FailCount >= 3 && st.LastErrorDay != today {
+			msg := failureContent(cfg, st.FailCount, elecErr.Error())
+			if err := deliver(cfg, hc, msg); err != nil {
+				log.Printf("告警发送失败：%v", err)
+			}
+			st.LastErrorDay = today
+			_ = st.Save(cfg.StatePath)
+		}
+		return fmt.Errorf("电费与水费均查询失败")
+	}
+	st.FailCount = 0
+
+	elecText := "查询失败"
+	if elecErr == nil {
+		elecText = fmt.Sprintf("%.2f 元", elec)
+	}
+	waterText := "查询失败"
+	if waterErr == nil {
+		waterText = fmt.Sprintf("%.2f 元（剩余 %s m³）", water.LeftMoney, water.Remaining)
+	}
+	log.Printf("本轮：电费 %s｜水费 %s", elecText, waterText)
+
+	sent := false
+	changed := false
+	if elecErr == nil {
+		st.LastElec = elec
+		switch {
+		case elec < cfg.ElecThreshold && !st.ElecAlerted:
+			if err := deliver(cfg, hc, alertContent(cfg, "电费", elec, cfg.ElecThreshold)); err != nil {
+				log.Printf("告警发送失败：%v", err)
+			} else {
+				st.ElecAlerted = true
+				sent = true
+				changed = true
+			}
+		case elec >= cfg.ElecThreshold+cfg.ResetMargin && st.ElecAlerted:
+			st.ElecAlerted = false
+			changed = true
+			log.Printf("电费已回升到 %.2f，告警重置", elec)
+		}
+	}
+
+	if waterErr == nil {
+		st.LastWater = water.LeftMoney
+		switch {
+		case water.LeftMoney < cfg.WaterThreshold && !st.WaterAlerted:
+			if err := deliver(cfg, hc, alertContent(cfg, "水费", water.LeftMoney, cfg.WaterThreshold)); err != nil {
+				log.Printf("告警发送失败：%v", err)
+			} else {
+				st.WaterAlerted = true
+				sent = true
+				changed = true
+			}
+		case water.LeftMoney >= cfg.WaterThreshold+cfg.ResetMargin && st.WaterAlerted:
+			st.WaterAlerted = false
+			changed = true
+			log.Printf("水费已回升到 %.2f，告警重置", water.LeftMoney)
+		}
+	}
+
+	// 日报
+	if cfg.DailyHour >= 0 {
+		now := time.Now()
+		today := now.Format("2006-01-02")
+		if now.Hour() >= cfg.DailyHour && st.LastDaily != today && elecErr == nil {
+			var w *Water
+			if waterErr == nil {
+				w = water
+			}
+			if err := deliver(cfg, hc, dailyContent(cfg, elec, w)); err != nil {
+				log.Printf("日报发送失败：%v", err)
+			} else {
+				st.LastDaily = today
+				sent = true
+				changed = true
+			}
+		}
+	}
+
+	if cfg.DryRun && !sent {
+		log.Printf("---- DRY RUN（本轮无推送，仅打印状态）----\n%s\n---------------------------------------------",
+			statusContent(cfg, elec, water, elecErr, waterErr))
+	}
+
+	if changed {
+		if err := st.Save(cfg.StatePath); err != nil {
+			log.Printf("状态保存失败：%v", err)
+		}
+	}
+	return nil
+}
+
+// deliver 统一出口：dry-run 只打印
+func deliver(cfg *Config, hc *http.Client, content string) error {
+	if cfg.DryRun {
+		log.Printf("---- DRY RUN ----\n%s\n-----------------", content)
+		return nil
+	}
+	if err := sendMarkdown(hc, cfg.WebhookKey, content, cfg.MentionAll); err != nil {
+		return err
+	}
+	log.Printf("已推送：%s", firstLine(content))
+	return nil
+}
+
+func alertContent(cfg *Config, kind string, value, threshold float64) string {
+	var b strings.Builder
+	b.WriteString("## ⚠️ 宿舍余额预警\n\n")
+	fmt.Fprintf(&b, "> 房间：%s\n", cfg.RoomName)
+	if kind == "电费" {
+		fmt.Fprintf(&b, "> 电费：<font color=\"warning\">**%.2f 元**</font>（阈值 %.2f 元）\n", value, threshold)
+	} else {
+		fmt.Fprintf(&b, "> 水费：<font color=\"warning\">**%.2f 元**</font>（阈值 %.2f 元）\n", value, threshold)
+	}
+	fmt.Fprintf(&b, "> 时间：%s\n", time.Now().Format("2006-01-02 15:04:05"))
+	b.WriteString("\n> 记得及时充值，断电/断水就麻烦了")
+	return b.String()
+}
+
+func dailyContent(cfg *Config, elec float64, w *Water) string {
+	var b strings.Builder
+	b.WriteString("## 🏠 宿舍余额日报\n\n")
+	fmt.Fprintf(&b, "> 房间：%s\n", cfg.RoomName)
+	fmt.Fprintf(&b, "> 电费：**%.2f 元**\n", elec)
+	if w != nil {
+		fmt.Fprintf(&b, "> 水费：**%.2f 元**｜剩余 %s m³｜%s（%s 更新）\n", w.LeftMoney, w.Remaining, w.Status, w.UpdatedAt)
+	} else {
+		b.WriteString("> 水费：查询失败\n")
+	}
+	fmt.Fprintf(&b, "> 时间：%s\n", time.Now().Format("2006-01-02 15:04:05"))
+	return b.String()
+}
+
+// statusContent 没有告警时也让人看到当前数值（dry-run / 手动检查用）
+func statusContent(cfg *Config, elec float64, w *Water, elecErr, waterErr error) string {
+	var b strings.Builder
+	b.WriteString("## 📊 当前状态\n\n")
+	fmt.Fprintf(&b, "> 房间：%s\n", cfg.RoomName)
+	if elecErr == nil {
+		fmt.Fprintf(&b, "> 电费：**%.2f 元**（阈值 %.2f）\n", elec, cfg.ElecThreshold)
+	} else {
+		b.WriteString("> 电费：查询失败\n")
+	}
+	if waterErr == nil && w != nil {
+		fmt.Fprintf(&b, "> 水费：**%.2f 元**｜剩余 %s m³（阈值 %.2f）\n", w.LeftMoney, w.Remaining, cfg.WaterThreshold)
+	} else {
+		b.WriteString("> 水费：查询失败\n")
+	}
+	fmt.Fprintf(&b, "> 时间：%s\n", time.Now().Format("2006-01-02 15:04:05"))
+	return b.String()
+}
+
+func failureContent(cfg *Config, count int, lastErr string) string {
+	var b strings.Builder
+	b.WriteString("## ❌ 余额监控失效\n\n")
+	fmt.Fprintf(&b, "> 房间：%s\n", cfg.RoomName)
+	fmt.Fprintf(&b, "> 连续失败：%d 次\n", count)
+	fmt.Fprintf(&b, "> 最后错误：%s\n", lastErr)
+	fmt.Fprintf(&b, "> 时间：%s\n", time.Now().Format("2006-01-02 15:04:05"))
+	b.WriteString("\n> 处理：在本地跑一次 `renew` 拉新 COOKIE，更新服务器 .env 后 `systemctl restart dormwatch`")
+	return b.String()
+}
+
+func firstLine(s string) string {
+	for _, line := range strings.Split(s, "\n") {
+		if t := strings.TrimSpace(line); t != "" {
+			return t
+		}
+	}
+	return ""
+}
+
+func jitter() time.Duration {
+	return time.Duration(time.Now().UnixNano()%120) * time.Second
+}

@@ -1,0 +1,16 @@
+[Unit]
+Description=dormwatch credential probe (login only, no notify)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+User=dormwatch
+Group=dormwatch
+WorkingDirectory=/opt/dormwatch
+ExecStart=/opt/dormwatch/dormwatch probe
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/dormwatch

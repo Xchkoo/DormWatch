@@ -1,0 +1,23 @@
+[Unit]
+Description=dormwatch balance monitor (dorm electricity/water)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=dormwatch
+Group=dormwatch
+WorkingDirectory=/opt/dormwatch
+ExecStart=/opt/dormwatch/dormwatch
+Restart=always
+RestartSec=30
+
+# 只允许写自己的工作目录（state.json）
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=/opt/dormwatch
+
+[Install]
+WantedBy=multi-user.target

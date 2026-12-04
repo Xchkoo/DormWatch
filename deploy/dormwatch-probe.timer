@@ -1,0 +1,10 @@
+[Unit]
+Description=Daily probe of dormwatch credentials
+
+[Timer]
+OnCalendar=*-*-* 10:00:00
+RandomizedDelaySec=600
+Persistent=true
+
+[Install]
+WantedBy=timers.target
