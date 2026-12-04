@@ -64,12 +64,15 @@ func runBot(cfg *Config, hc *http.Client) {
 			if !ok {
 				continue
 			}
+			log.Printf("收到消息：%s（%s）%q", ctx.UserID, ctx.Kind, oneLine(ctx.Content))
 			reply := handleChat(cfg, &settings, ctx)
 			if reply == "" {
 				continue
 			}
 			if err := c.Reply(ctx.Kind, ctx.ChatID, ctx.MsgID, reply); err != nil {
 				log.Printf("回复失败：%v", err)
+			} else {
+				log.Printf("已回复 %d 字", len([]rune(reply)))
 			}
 		}
 	}
