@@ -27,8 +27,8 @@ type Config struct {
 	WaterThreshold float64
 	ResetMargin    float64
 
-	Interval  time.Duration
-	DailyHour int
+	Interval   time.Duration
+	DailyHour  int
 	MentionAll bool
 
 	StatePath string
@@ -47,7 +47,16 @@ func loadConfig() (*Config, error) {
 	ping := flag.Bool("ping", false, "发一条测试消息验证 webhook")
 	flag.Parse()
 
-	probe := len(os.Args) > 1 && os.Args[1] == "probe"
+	// 子命令写在哪儿都认：`dormwatch probe`、`dormwatch --once probe` 都行
+	probe := false
+	if len(os.Args) > 1 {
+		for _, a := range os.Args[1:] {
+			if a == "probe" {
+				probe = true
+				break
+			}
+		}
+	}
 
 	cfg := &Config{
 		WebhookKey:     env("WEBHOOK_KEY", ""),
@@ -93,6 +102,9 @@ func loadConfig() (*Config, error) {
 	}
 	if !cfg.Ping && !cfg.DryRun && cfg.WebhookKey == "" {
 		return nil, fmt.Errorf("请先填写 WEBHOOK_KEY（企业微信群机器人 key）")
+	}
+	if cfg.DailyHour > 23 {
+		return nil, fmt.Errorf("DAILY_REPORT_HOUR 只能是 -1（关闭）到 23")
 	}
 	if cfg.Interval < 5*time.Minute {
 		// 太频繁既没必要，也容易被对方网关限流
@@ -159,4 +171,3 @@ func envBool(key string, def bool) bool {
 	}
 	return def
 }
-

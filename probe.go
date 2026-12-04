@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"log"
 	"net/http"
 	"os"
 	"strings"
@@ -27,24 +26,27 @@ func runProbe(cfg *Config, hc *http.Client) {
 	}
 
 	// 水费：aliUserId 还能不能换到 token
-	if _, err := api.waterLogin(); err != nil {
+	token, err := api.waterLogin()
+	if err != nil {
 		parts = append(parts, "water_login=fail("+oneLine(err.Error())+")")
+		// 没 token 就不用再打一次查询接口，省得日志里两条一样的错
+		parts = append(parts, "water_money=fail(no token)")
 		ok = false
 	} else {
 		parts = append(parts, "water_login=ok")
-	}
-
-	// 水费：token 还能不能查余额
-	if w, err := api.water(); err != nil {
-		parts = append(parts, "water_money=fail("+oneLine(err.Error())+")")
-		ok = false
-	} else {
-		parts = append(parts, fmt.Sprintf("water_money=ok(%.2f)", w.LeftMoney))
+		// 水费：token 还能不能查余额（复用上面的 token，不重复登录）
+		if w, err := api.waterWithToken(token); err != nil {
+			parts = append(parts, "water_money=fail("+oneLine(err.Error())+")")
+			ok = false
+		} else {
+			parts = append(parts, fmt.Sprintf("water_money=ok(%.2f)", w.LeftMoney))
+		}
 	}
 
 	line := ts + "  " + strings.Join(parts, "  ")
 	appendLog(cfg.ProbeLog, line)
-	log.Println(line)
+	// 直接打到 stdout：日志行本身已带时间，别让 log 前缀再叠一层
+	fmt.Println(line)
 
 	if !ok {
 		os.Exit(1)

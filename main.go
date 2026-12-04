@@ -66,21 +66,28 @@ func runOnce(cfg *Config, hc *http.Client, st *State) error {
 		log.Printf("水费查询失败：%v", waterErr)
 	}
 
-	// 两个都挂 = 大概率登录态失效，连续 3 次才吵一次
+	changed := false
+
+	// 两个都挂 = 大概率登录态失效，连续 3 次才吵一次。
+	// 计数必须落盘，否则重启后永远凑不满 3 次。
 	if elecErr != nil && waterErr != nil {
 		st.FailCount++
 		today := time.Now().Format("2006-01-02")
 		if st.FailCount >= 3 && st.LastErrorDay != today {
 			msg := failureContent(cfg, st.FailCount, elecErr.Error())
-			if err := deliver(cfg, hc, msg); err != nil {
+			if sent, err := deliver(cfg, hc, msg); err != nil {
 				log.Printf("告警发送失败：%v", err)
+			} else if sent {
+				st.LastErrorDay = today
 			}
-			st.LastErrorDay = today
-			_ = st.Save(cfg.StatePath)
 		}
+		saveState(cfg, st)
 		return fmt.Errorf("电费与水费均查询失败")
 	}
-	st.FailCount = 0
+	if st.FailCount != 0 {
+		st.FailCount = 0
+		changed = true
+	}
 
 	elecText := "查询失败"
 	if elecErr == nil {
@@ -92,17 +99,17 @@ func runOnce(cfg *Config, hc *http.Client, st *State) error {
 	}
 	log.Printf("本轮：电费 %s｜水费 %s", elecText, waterText)
 
-	sent := false
-	changed := false
 	if elecErr == nil {
-		st.LastElec = elec
+		if st.LastElec != elec {
+			st.LastElec = elec
+			changed = true
+		}
 		switch {
 		case elec < cfg.ElecThreshold && !st.ElecAlerted:
-			if err := deliver(cfg, hc, alertContent(cfg, "电费", elec, cfg.ElecThreshold)); err != nil {
+			if sent, err := deliver(cfg, hc, alertContent(cfg, "电费", elec, cfg.ElecThreshold)); err != nil {
 				log.Printf("告警发送失败：%v", err)
-			} else {
+			} else if sent {
 				st.ElecAlerted = true
-				sent = true
 				changed = true
 			}
 		case elec >= cfg.ElecThreshold+cfg.ResetMargin && st.ElecAlerted:
@@ -113,14 +120,16 @@ func runOnce(cfg *Config, hc *http.Client, st *State) error {
 	}
 
 	if waterErr == nil {
-		st.LastWater = water.LeftMoney
+		if st.LastWater != water.LeftMoney {
+			st.LastWater = water.LeftMoney
+			changed = true
+		}
 		switch {
 		case water.LeftMoney < cfg.WaterThreshold && !st.WaterAlerted:
-			if err := deliver(cfg, hc, alertContent(cfg, "水费", water.LeftMoney, cfg.WaterThreshold)); err != nil {
+			if sent, err := deliver(cfg, hc, alertContent(cfg, "水费", water.LeftMoney, cfg.WaterThreshold)); err != nil {
 				log.Printf("告警发送失败：%v", err)
-			} else {
+			} else if sent {
 				st.WaterAlerted = true
-				sent = true
 				changed = true
 			}
 		case water.LeftMoney >= cfg.WaterThreshold+cfg.ResetMargin && st.WaterAlerted:
@@ -139,40 +148,47 @@ func runOnce(cfg *Config, hc *http.Client, st *State) error {
 			if waterErr == nil {
 				w = water
 			}
-			if err := deliver(cfg, hc, dailyContent(cfg, elec, w)); err != nil {
+			if sent, err := deliver(cfg, hc, dailyContent(cfg, elec, w)); err != nil {
 				log.Printf("日报发送失败：%v", err)
-			} else {
+			} else if sent {
 				st.LastDaily = today
-				sent = true
 				changed = true
 			}
 		}
 	}
 
-	if cfg.DryRun && !sent {
-		log.Printf("---- DRY RUN（本轮无推送，仅打印状态）----\n%s\n---------------------------------------------",
+	if cfg.DryRun {
+		log.Printf("---- DRY RUN（本轮不推送、不改状态）----\n%s\n---------------------------------------------",
 			statusContent(cfg, elec, water, elecErr, waterErr))
 	}
 
 	if changed {
-		if err := st.Save(cfg.StatePath); err != nil {
-			log.Printf("状态保存失败：%v", err)
-		}
+		saveState(cfg, st)
 	}
 	return nil
 }
 
-// deliver 统一出口：dry-run 只打印
-func deliver(cfg *Config, hc *http.Client, content string) error {
+func saveState(cfg *Config, st *State) {
+	if cfg.DryRun {
+		return // dry-run 要能随便跑，不能把告警/日报的已发送标记写进去
+	}
+	if err := st.Save(cfg.StatePath); err != nil {
+		log.Printf("状态保存失败：%v", err)
+	}
+}
+
+// deliver 统一出口：dry-run 只打印，返回 false 表示“没有真的发出去”，
+// 调用方据此决定要不要改状态（否则 dry-run 会把告警标记成已发送）。
+func deliver(cfg *Config, hc *http.Client, content string) (bool, error) {
 	if cfg.DryRun {
 		log.Printf("---- DRY RUN ----\n%s\n-----------------", content)
-		return nil
+		return false, nil
 	}
 	if err := sendMarkdown(hc, cfg.WebhookKey, content, cfg.MentionAll); err != nil {
-		return err
+		return false, err
 	}
 	log.Printf("已推送：%s", firstLine(content))
-	return nil
+	return true, nil
 }
 
 func alertContent(cfg *Config, kind string, value, threshold float64) string {
@@ -229,7 +245,7 @@ func failureContent(cfg *Config, count int, lastErr string) string {
 	fmt.Fprintf(&b, "> 连续失败：%d 次\n", count)
 	fmt.Fprintf(&b, "> 最后错误：%s\n", lastErr)
 	fmt.Fprintf(&b, "> 时间：%s\n", time.Now().Format("2006-01-02 15:04:05"))
-	b.WriteString("\n> 处理：在本地跑一次 `renew` 拉新 COOKIE，更新服务器 .env 后 `systemctl restart dormwatch`")
+	b.WriteString("\n> 处理：在浏览器重新扫码登录校园平台，把新的 `COOKIE` 填进服务器 `.env`，然后 `sudo systemctl restart dormwatch`")
 	return b.String()
 }
 

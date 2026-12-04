@@ -6,7 +6,7 @@ Go 标准库实现，**零第三方依赖**，编译出来就是一个静态二�
 
 接口是怎么摸出来的，见 [docs/REVERSE_ENGINEERING.md](docs/REVERSE_ENGINEERING.md)（已脱敏，不含任何可用凭证）。
 
-> 代码里的接口地址是照某一所学校写的。换学校要改 `api.go` 里的两个域名，以及登录方式；其余逻辑通用。
+> 代码里的接口地址是照某一所学校写的。换学校要改 `api.go` 顶部的两个 base URL（`elecBaseURL` / `waterBaseURL`）以及登录方式；其余逻辑通用。
 
 ## 能干什么
 
@@ -22,7 +22,7 @@ Go 标准库实现，**零第三方依赖**，编译出来就是一个静态二�
 ```bash
 cp .env.example .env
 # 填 WEBHOOK_KEY、COOKIE
-./dormwatch --once --dry-run     # 只打印消息，不发送
+./dormwatch --once --dry-run     # 只打印，不发消息、不改状态
 ./dormwatch --ping               # 发一条测试消息，验证 webhook
 ```
 
@@ -142,6 +142,8 @@ systemctl list-timers dormwatch-probe
 仓库里不应出现任何真实凭证和个人信息。提交前确认：
 
 ```bash
+go vet ./...                # 静态检查
+go test ./...               # 单元测试（不联网）
 git status --short          # 确认 .env / state.json / probe.log 不在列表里
 git check-ignore -v .env    # 应该输出 .gitignore:.env
 ```

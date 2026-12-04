@@ -11,6 +11,12 @@ import (
 	"time"
 )
 
+// 换学校改这两个域名即可；路径和字段名都跟具体学校无关。
+var (
+	elecBaseURL  = "https://iiot2.gench.edu.cn"
+	waterBaseURL = "https://znsk.gench.edu.cn"
+)
+
 type apiClient struct {
 	http *http.Client
 	cfg  *Config
@@ -84,7 +90,7 @@ func (c *apiClient) electricity() (float64, error) {
 		Payload      *float64 `json:"payload"`
 		ErrorMessage string   `json:"errorMessage"`
 	}
-	u := fmt.Sprintf("https://iiot2.gench.edu.cn/api/v1.0/locations/%d/accountValue", c.cfg.LocationID)
+	u := fmt.Sprintf("%s/api/v1.0/locations/%d/accountValue", elecBaseURL, c.cfg.LocationID)
 	if err := c.getJSON(u, &r); err != nil {
 		return 0, err
 	}
@@ -126,7 +132,7 @@ func (c *apiClient) waterLogin() (string, error) {
 			Token string `json:"token"`
 		} `json:"data"`
 	}
-	if err := c.postForm("https://znsk.gench.edu.cn/prod-api/publicApi/login", loginForm, &login); err != nil {
+	if err := c.postForm(waterBaseURL+"/prod-api/publicApi/login", loginForm, &login); err != nil {
 		return "", err
 	}
 	if login.Code != 200 || login.Data.Token == "" {
@@ -136,12 +142,17 @@ func (c *apiClient) waterLogin() (string, error) {
 }
 
 func (c *apiClient) water() (*Water, error) {
-	if c.cfg.WaterAddr == "" {
-		return nil, fmt.Errorf("没有配置 WATER_ADDR（水表所在房间）")
-	}
 	token, err := c.waterLogin()
 	if err != nil {
 		return nil, err
+	}
+	return c.waterWithToken(token)
+}
+
+// waterWithToken 用已拿到的 token 查余额，供 probe 复用，避免一次体检登录两遍。
+func (c *apiClient) waterWithToken(token string) (*Water, error) {
+	if c.cfg.WaterAddr == "" {
+		return nil, fmt.Errorf("没有配置 WATER_ADDR（水表所在房间）")
 	}
 
 	moneyForm := url.Values{
@@ -160,7 +171,7 @@ func (c *apiClient) water() (*Water, error) {
 			} `json:"deviceInfo"`
 		} `json:"data"`
 	}
-	if err := c.postForm("https://znsk.gench.edu.cn/prod-api/shbusiness/getDeviceMoney", moneyForm, &dev); err != nil {
+	if err := c.postForm(waterBaseURL+"/prod-api/shbusiness/getDeviceMoney", moneyForm, &dev); err != nil {
 		return nil, err
 	}
 	if dev.Code != 200 {

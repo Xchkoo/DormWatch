@@ -181,9 +181,12 @@ curl -s -X POST "https://<水费域名>/prod-api/shbusiness/getDeviceMoney" \
 |---|---|
 | `./dormwatch` | 常驻，按 `INTERVAL_SECS` 轮询 |
 | `./dormwatch --once` | 只跑一轮就退出，配合 cron |
-| `./dormwatch --once --dry-run` | 打印当前状态，不发送 |
+| `./dormwatch --once --dry-run` | 打印当前状态，不发送、不改 `state.json` |
 | `./dormwatch --ping` | 发一条测试消息，验证 webhook |
 | `./dormwatch probe` | 体检凭证：电费/水费各测一次，写 `probe.log`，不发送 |
+
+> `--dry-run` 走完整的查询和判断流程，但既不推消息，也不写 `state.json`，所以可以随时跑、不会把告警或日报标记成“已发送”。
+> `probe` 只要有凭证就能跑，不需要 `WEBHOOK_KEY`；任一项失败时退出码为 1，方便 systemd / cron 发现。
 
 ---
 
@@ -229,6 +232,7 @@ sudo journalctl -u dormwatch -f
 ```bash
 ./dormwatch probe
 cat probe.log
+systemctl status dormwatch-probe.service   # 退出码非 0 说明当天体检有失败项
 ```
 
 **凭证过期了怎么办**：程序连续 3 轮失败会往群里发「余额监控失效」，按提示重新取 `COOKIE`，更新 `.env`，然后：
@@ -251,6 +255,7 @@ sudo systemctl restart dormwatch
 | `水费登录成功但查不到余额` | `WATER_ADDR` 和系统里的写法不一致 | 用接口返回的 `piplineName` 校准 |
 | `企业微信返回 93000` | webhook key 无效 | 重新复制 |
 | `企业微信返回 45009` | 触发限流（20 条/分钟） | 调大 `INTERVAL_SECS` |
+| `probe` 退出码 1 | 电费或水费至少一项失败 | 看 `probe.log` 行末括号里的原因；三项都 ok 时退出码是 0 |
 
 ---
 
