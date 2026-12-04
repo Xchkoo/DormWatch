@@ -15,25 +15,18 @@ func testCfg() *Config {
 
 func TestAlertContent(t *testing.T) {
 	msg := alertContent(testCfg(), "电费", 3.2, 10)
-	for _, want := range []string{"<b>", "余额预警", "测试宿舍", "3.20 元", "阈值 10.00 元"} {
+	for _, want := range []string{"余额预警", "测试宿舍", "3.20 元", "阈值 10.00 元"} {
 		if !strings.Contains(msg, want) {
 			t.Errorf("告警消息缺少 %q：\n%s", want, msg)
 		}
 	}
-	if strings.Contains(msg, "<font") || strings.Contains(msg, "<html>") {
-		t.Errorf("不应出现 Telegram 不支持的标签：\n%s", msg)
+	if strings.Contains(msg, "<b>") || strings.Contains(msg, "<font") {
+		t.Errorf("QQ 纯文本消息不该带 HTML 标签：\n%s", msg)
 	}
 
 	msg = alertContent(testCfg(), "水费", 1.5, 5)
 	if !strings.Contains(msg, "1.50 元") || strings.Contains(msg, "电费：") {
 		t.Errorf("水费告警内容不对：\n%s", msg)
-	}
-
-	cfg := testCfg()
-	cfg.RoomName = `A&B <C>`
-	msg = alertContent(cfg, "电费", 1, 10)
-	if strings.Contains(msg, "<C>") || !strings.Contains(msg, "A&amp;B &lt;C&gt;") {
-		t.Errorf("房间名应做 HTML 转义：\n%s", msg)
 	}
 }
 
@@ -42,7 +35,7 @@ func TestFailureContentNoStaleHint(t *testing.T) {
 	if strings.Contains(msg, "renew") {
 		t.Errorf("不应再提示不存在的 renew 子命令：\n%s", msg)
 	}
-	for _, want := range []string{"监控失效", "连续失败：3 次", "cookie 过期", "<code>sudo systemctl restart dormwatch</code>"} {
+	for _, want := range []string{"监控失效", "连续失败：3 次", "cookie 过期", "sudo systemctl restart dormwatch"} {
 		if !strings.Contains(msg, want) {
 			t.Errorf("失效消息缺少 %q：\n%s", want, msg)
 		}

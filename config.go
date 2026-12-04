@@ -11,10 +11,11 @@ import (
 )
 
 type Config struct {
-	// Telegram 推送
-	TelegramToken  string
-	TelegramChatID string
-	TelegramProxy  string
+	// QQ 机器人推送
+	QQAppID      string
+	QQAppSecret  string
+	QQTargetType string // group / user / channel
+	QQTargetID   string
 
 	// 二选一或都填：COOKIE 是 JSESSIONID（滑动过期，推荐），TOKEN 是 24h 的 JWT
 	Cookie string
@@ -40,7 +41,7 @@ type Config struct {
 	Once      bool
 	Ping      bool
 	Probe     bool
-	TGID      bool
+	Listen    bool
 }
 
 func loadConfig() (*Config, error) {
@@ -48,7 +49,7 @@ func loadConfig() (*Config, error) {
 
 	once := flag.Bool("once", false, "只跑一轮就退出（配合 cron）")
 	dry := flag.Bool("dry-run", false, "只打印消息，不真的发送")
-	ping := flag.Bool("ping", false, "发一条测试消息验证 Telegram 配置")
+	ping := flag.Bool("ping", false, "发一条测试消息验证 QQ 机器人配置")
 	flag.Parse()
 
 	// 子命令写在哪儿都认：`dormwatch probe`、`dormwatch --once probe` 都行
@@ -61,12 +62,13 @@ func loadConfig() (*Config, error) {
 		return false
 	}
 	probe := hasCmd("probe")
-	tgid := hasCmd("tg-id")
+	listen := hasCmd("qq-listen")
 
 	cfg := &Config{
-		TelegramToken:  env("TELEGRAM_BOT_TOKEN", ""),
-		TelegramChatID: env("TELEGRAM_CHAT_ID", ""),
-		TelegramProxy:  env("TELEGRAM_PROXY", ""),
+		QQAppID:        env("QQ_APP_ID", ""),
+		QQAppSecret:    env("QQ_APP_SECRET", ""),
+		QQTargetType:   strings.ToLower(env("QQ_TARGET_TYPE", "group")),
+		QQTargetID:     env("QQ_TARGET_ID", ""),
 		Cookie:         env("COOKIE", ""),
 		Token:          strings.TrimPrefix(env("IIOT_TOKEN", ""), "Bearer "),
 		LocationID:     envInt("LOCATION_ID", 0),
@@ -84,28 +86,38 @@ func loadConfig() (*Config, error) {
 		Once:           *once,
 		Ping:           *ping,
 		Probe:          probe,
-		TGID:           tgid,
+		Listen:         listen,
 	}
-	if base := env("TELEGRAM_API_BASE", ""); base != "" {
-		telegramAPIBase = strings.TrimRight(base, "/")
+	if base := env("QQ_API_BASE", ""); base != "" {
+		qqAPIBase = strings.TrimRight(base, "/")
 	}
 
-	// --ping / tg-id 只关心推送通道，不需要校园凭证
+	needQQ := func() error {
+		if cfg.QQAppID == "" || cfg.QQAppSecret == "" {
+			return fmt.Errorf("请填写 QQ_APP_ID 和 QQ_APP_SECRET（QQ 开放平台 → 开发设置）")
+		}
+		if cfg.QQTargetID == "" {
+			return fmt.Errorf("请填写 QQ_TARGET_ID（先跑 ./dormwatch qq-listen 拿 openid）")
+		}
+		return nil
+	}
+
+	// --ping / qq-listen 只关心推送通道，不需要校园凭证
 	if cfg.Ping {
-		if cfg.TelegramToken == "" || cfg.TelegramChatID == "" {
-			return nil, fmt.Errorf("--ping 需要 TELEGRAM_BOT_TOKEN 和 TELEGRAM_CHAT_ID（获取方法见 docs/USAGE.md）")
+		if err := needQQ(); err != nil {
+			return nil, err
 		}
 		return cfg, nil
 	}
-	if cfg.TGID {
-		if cfg.TelegramToken == "" {
-			return nil, fmt.Errorf("tg-id 需要 TELEGRAM_BOT_TOKEN")
+	if cfg.Listen {
+		if cfg.QQAppID == "" || cfg.QQAppSecret == "" {
+			return nil, fmt.Errorf("qq-listen 需要 QQ_APP_ID 和 QQ_APP_SECRET")
 		}
 		return cfg, nil
 	}
 
 	if cfg.Probe {
-		// 体检模式：只要求有能用的凭证，不需要 Telegram
+		// 体检模式：只要求有能用的凭证，不需要 QQ
 		if cfg.AliUserID == "" && cfg.Cookie == "" && cfg.Token == "" {
 			return nil, fmt.Errorf("probe 需要 ALI_USER_ID 或 COOKIE/IIOT_TOKEN")
 		}
@@ -124,8 +136,10 @@ func loadConfig() (*Config, error) {
 	if cfg.WaterAddr == "" {
 		return nil, fmt.Errorf("请填写 WATER_ADDR（水表所在房间，格式如 北X舍Y楼Z室）")
 	}
-	if !cfg.DryRun && (cfg.TelegramToken == "" || cfg.TelegramChatID == "") {
-		return nil, fmt.Errorf("请填写 TELEGRAM_BOT_TOKEN 和 TELEGRAM_CHAT_ID（获取方法见 docs/USAGE.md）")
+	if !cfg.DryRun {
+		if err := needQQ(); err != nil {
+			return nil, err
+		}
 	}
 	if cfg.DailyHour > 23 {
 		return nil, fmt.Errorf("DAILY_REPORT_HOUR 只能是 -1（关闭）到 23")

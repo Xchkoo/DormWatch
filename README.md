@@ -1,8 +1,8 @@
 # DormWatch
 
-> 宿舍电费 / 水费余额监控，低余额往 Telegram 推预警。
+> 宿舍电费 / 水费余额监控，低余额往 QQ 推预警。
 
-Go 标准库实现，**零第三方依赖**，编译出来就是一个静态二进制，扔到服务器上就能跑。
+Go 实现，除连 QQ 网关用的一个 WebSocket 库（`gorilla/websocket`）外只用标准库，编译出来就是一个静态二进制，扔到服务器上就能跑。
 
 接口是怎么摸出来的，见 [docs/REVERSE_ENGINEERING.md](docs/REVERSE_ENGINEERING.md)（已脱敏，不含任何可用凭证）。
 
@@ -11,7 +11,7 @@ Go 标准库实现，**零第三方依赖**，编译出来就是一个静态二�
 ## 能干什么
 
 - 每 25 分钟查一次电费（实时）和水费（每天 00:00 更新）
-- 电费低于阈值 / 水费低于阈值 → Telegram 机器人推一条 HTML 消息
+- 电费低于阈值 / 水费低于阈值 → QQ 机器人推一条消息
 - 余额回升后自动重置告警，不会反复刷屏
 - 可选每天定时发一条余额日报
 - 连续 3 轮查询失败 → 推一条「监控失效，去更新 COOKIE」，不会静默死掉
@@ -21,31 +21,38 @@ Go 标准库实现，**零第三方依赖**，编译出来就是一个静态二�
 
 ```bash
 cp .env.example .env
-# 1) @BotFather /newbot 拿 token → TELEGRAM_BOT_TOKEN
-# 2) 给机器人发一条 /start，然后 ./dormwatch tg-id 查 chat id → TELEGRAM_CHAT_ID
+# 1) q.qq.com 创建机器人 → 开发设置拿 AppID / AppSecret
+# 2) 把机器人拉进群（或频道），跑 ./dormwatch qq-listen 拿目标 ID → QQ_TARGET_ID
 # 3) 填 COOKIE / LOCATION_ID / ALI_USER_ID / WATER_ADDR
 ./dormwatch --once --dry-run     # 只打印，不发消息、不改状态
-./dormwatch --ping               # 发一条测试消息，验证 Telegram
+./dormwatch --ping               # 发一条测试消息，验证 QQ 机器人
 ```
 
-## Telegram 机器人怎么建
+## QQ 机器人怎么建
 
-1. Telegram 搜 **@BotFather** → 发 `/newbot` → 起个名字（如 `DormWatch`）和用户名（如 `DormWatch_Notify_Bot`）；
-2. BotFather 返回的 token 填进 `TELEGRAM_BOT_TOKEN`；
-3. 在 Telegram 里给机器人发一条 `/start`（想发到群就把它拉进群，随便 @ 一次）；
-4. 跑 `./dormwatch tg-id`，它会调 `getMe`/`getUpdates` 把能看到的会话 ID 列出来；
-5. 把 ID 填进 `TELEGRAM_CHAT_ID`，再 `./dormwatch --ping` 验证。
+1. 登录 [QQ 开放平台](https://q.qq.com/)，创建一个机器人（个人主体只能用在「自己是群主/管理员」的群）；
+2. 进 **开发 → 开发设置**，拿 `AppID` 和 `AppSecret`，填进 `.env`；
+3. 同一页把你的**服务器公网 IP** 加进 **IP 白名单**（QQ 会校验来源 IP，不加会 401/无权限）；
+4. 用手机 QQ 把机器人拉进群；**群主**在群成员列表点机器人 →「设置权限」→ 打开 **主动推送消息能力**（定时推送必须）；
+5. 在服务器上跑 `./dormwatch qq-listen`，然后在群里 @ 一次机器人，终端会打印：
 
-> 群组的 chat id 是负数，直接复制。机器人只能给「先跟它说过话」的会话发消息，所以第 3 步不能省。
+   ```
+   >>> 把这一行填进 .env：
+   QQ_TARGET_TYPE=group
+   QQ_TARGET_ID=A1B2C3D4E5F6...
+   ```
 
-## 国内服务器连不上 Telegram 怎么办
+6. 把这两个值填进 `.env`，`./dormwatch --ping` 验证。
 
-`api.telegram.org` 在国内服务器上经常直接超时（TCP 443 被阻断），日志里会是 `dial tcp ... i/o timeout`。两个办法：
+> 频道同理：把机器人拉进频道，@ 一次，`qq-listen` 会打印 `QQ_TARGET_TYPE=channel` 和 `channel_id`。
+> 私聊则填 `QQ_TARGET_TYPE=user`，前提是对方在开发设置的白名单里（个人主体只能在「开发体验用户」里加自己）。
 
-- **走代理**：`TELEGRAM_PROXY=socks5://127.0.0.1:1080`（也支持 `http://`、`https://`）；
-- **自建反代**：把 `TELEGRAM_API_BASE` 指向自己的反代或 Cloudflare Worker（如 `https://tg.example.com`），由它转发到 `api.telegram.org`。
+### QQ 的几个限制，心里有数
 
-> token 会经过这个代理/反代，别用不可信的公共中转。
+- 主动推送需要**群主授权**，且每个群每天有接收上限（官方给的是 1000 条/天/群），我们 25 分钟一条远远用不到；
+- 机器人**必须先把目标 IP 加白名单**，否则拿 token 或发消息会失败；
+- 主动消息受频控（未认证 30 条/分钟），告警频率不会触发；
+- 机器人不能主动加群，只能由群主/管理员拉进去。
 
 ## 部署到 Linux 服务器
 
@@ -94,18 +101,20 @@ journalctl --user -u dormwatch -f
 
 ## 配置项
 
-必填 6 个，其余都有默认值：
+必填 7 个，其余都有默认值：
 
 | 变量 | 说明 |
 |---|---|
-| `TELEGRAM_BOT_TOKEN` | @BotFather 创建机器人后返回的 token |
-| `TELEGRAM_CHAT_ID` | 接收消息的会话 ID（`./dormwatch tg-id` 可查） |
+| `QQ_APP_ID` | QQ 开放平台的 AppID |
+| `QQ_APP_SECRET` | 对应的 AppSecret |
+| `QQ_TARGET_TYPE` | `group` / `user` / `channel` |
+| `QQ_TARGET_ID` | 群/单聊 openid，或频道 channel_id（`./dormwatch qq-listen` 可查） |
 | `COOKIE` | `JSESSIONID=...`（推荐；与 `IIOT_TOKEN` 二选一） |
 | `LOCATION_ID` | 房间**节点 ID**（不是房间号） |
 | `ALI_USER_ID` | 支付宝 userId，水费登录用 |
 | `WATER_ADDR` | 水表所在房间，如 `北X舍Y楼Z室` |
 
-可选参数（阈值、间隔、`TELEGRAM_PROXY` 等）见 **[docs/USAGE.md](docs/USAGE.md)**。
+可选参数（阈值、间隔、沙箱 `QQ_API_BASE` 等）见 **[docs/USAGE.md](docs/USAGE.md)**。
 
 每一项**怎么获取**、可选参数怎么调、出问题怎么查，见 **[docs/USAGE.md](docs/USAGE.md)**。
 

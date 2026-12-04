@@ -9,78 +9,137 @@ import (
 	"testing"
 )
 
-func tgClient(t *testing.T, h http.HandlerFunc) *http.Client {
+func qqTestClient(t *testing.T, cfg *Config, h http.HandlerFunc) *qqClient {
 	t.Helper()
-	return &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
+	hc := &http.Client{Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
 		rec := httptest.NewRecorder()
 		h(rec, r)
 		return rec.Result(), nil
 	})}
+	return newQQClient(cfg, hc)
 }
 
-func TestSendTelegramOK(t *testing.T) {
-	cfg := &Config{TelegramToken: "123:abc", TelegramChatID: "42"}
-	hc := tgClient(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			t.Errorf("method = %s", r.Method)
+func tokenResponse(w http.ResponseWriter) {
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = w.Write([]byte(`{"access_token":"tok-123","expires_in":"7200"}`))
+}
+
+func TestQQSendGroup(t *testing.T) {
+	cfg := &Config{QQAppID: "app", QQAppSecret: "sec", QQTargetType: "group", QQTargetID: "G1"}
+	tokenCalls := 0
+	c := qqTestClient(t, cfg, func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.URL.Host == "bots.qq.com" && r.URL.Path == "/app/getAppAccessToken":
+			tokenCalls++
+			var body map[string]string
+			raw, _ := io.ReadAll(r.Body)
+			_ = json.Unmarshal(raw, &body)
+			if body["appId"] != "app" || body["clientSecret"] != "sec" {
+				t.Errorf("token 请求体不对：%v", body)
+			}
+			tokenResponse(w)
+		case r.URL.Path == "/v2/groups/G1/messages":
+			if got := r.Header.Get("Authorization"); got != "QQBot tok-123" {
+				t.Errorf("Authorization = %q", got)
+			}
+			var msg map[string]any
+			raw, _ := io.ReadAll(r.Body)
+			_ = json.Unmarshal(raw, &msg)
+			if msg["content"] == "" || msg["msg_type"] != float64(0) {
+				t.Errorf("消息体不对：%v", msg)
+			}
+			if _, ok := msg["msg_seq"]; !ok {
+				t.Error("主动消息应带 msg_seq")
+			}
+			_, _ = w.Write([]byte(`{"id":"m1"}`))
+		default:
+			t.Errorf("未预期的请求：%s %s", r.Method, r.URL.String())
+			http.NotFound(w, r)
 		}
-		if r.URL.Path != "/bot123:abc/sendMessage" {
-			t.Errorf("path = %s", r.URL.Path)
+	})
+
+	if err := c.Send("hello"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Send("again"); err != nil {
+		t.Fatal(err)
+	}
+	if tokenCalls != 1 {
+		t.Fatalf("access_token 应缓存复用，实际请求了 %d 次", tokenCalls)
+	}
+}
+
+func TestQQSendChannel(t *testing.T) {
+	cfg := &Config{QQAppID: "app", QQAppSecret: "sec", QQTargetType: "channel", QQTargetID: "C1"}
+	c := qqTestClient(t, cfg, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/app/getAppAccessToken" {
+			tokenResponse(w)
+			return
 		}
+		if r.URL.Path != "/channels/C1/messages" {
+			t.Errorf("路径 = %s", r.URL.Path)
+		}
+		var msg map[string]any
 		raw, _ := io.ReadAll(r.Body)
-		var msg tgSendMessage
-		if err := json.Unmarshal(raw, &msg); err != nil {
-			t.Fatalf("请求体不是合法 JSON：%v", err)
+		_ = json.Unmarshal(raw, &msg)
+		if _, ok := msg["msg_type"]; ok {
+			t.Error("频道消息不应带 msg_type")
 		}
-		if msg.ChatID != "42" || msg.ParseMode != "HTML" || !strings.Contains(msg.Text, "15.16") {
-			t.Errorf("请求体不对：%+v", msg)
-		}
-		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"ok":true,"result":{"message_id":1}}`))
+		_, _ = w.Write([]byte(`{"id":"m2"}`))
 	})
 
-	if err := sendTelegram(hc, cfg, "电费 <b>15.16 元</b>"); err != nil {
+	if err := c.Send("hello channel"); err != nil {
 		t.Fatal(err)
 	}
 }
 
-func TestSendTelegramError(t *testing.T) {
-	cfg := &Config{TelegramToken: "123:abc", TelegramChatID: "42"}
-	hc := tgClient(t, func(w http.ResponseWriter, r *http.Request) {
+func TestQQAPIError(t *testing.T) {
+	cfg := &Config{QQAppID: "app", QQAppSecret: "sec", QQTargetType: "group", QQTargetID: "G1"}
+	c := qqTestClient(t, cfg, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/app/getAppAccessToken" {
+			tokenResponse(w)
+			return
+		}
 		w.WriteHeader(http.StatusUnauthorized)
-		_, _ = w.Write([]byte(`{"ok":false,"error_code":401,"description":"Unauthorized"}`))
+		_, _ = w.Write([]byte(`{"code":11241,"message":"invalid appid"}`))
 	})
 
-	err := sendTelegram(hc, cfg, "x")
-	if err == nil || !strings.Contains(err.Error(), "401") || !strings.Contains(err.Error(), "Unauthorized") {
-		t.Fatalf("应带出 Telegram 错误，得到 %v", err)
+	err := c.Send("x")
+	if err == nil || !strings.Contains(err.Error(), "11241") || !strings.Contains(err.Error(), "invalid appid") {
+		t.Fatalf("应带出 QQ 错误码，得到 %v", err)
 	}
 }
 
-func TestSendTelegramMissingConfig(t *testing.T) {
-	if err := sendTelegram(&http.Client{}, &Config{}, "x"); err == nil {
-		t.Fatal("缺 token/chat_id 时应报错")
+func TestQQTokenError(t *testing.T) {
+	cfg := &Config{QQAppID: "bad", QQAppSecret: "bad", QQTargetType: "group", QQTargetID: "G1"}
+	c := qqTestClient(t, cfg, func(w http.ResponseWriter, r *http.Request) {
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = w.Write([]byte(`{"code":10001,"message":"invalid appid or secret"}`))
+	})
+
+	if _, err := c.accessToken(); err == nil || !strings.Contains(err.Error(), "access_token") {
+		t.Fatalf("token 失败应报错，得到 %v", err)
 	}
 }
 
-func TestNewNotifyClientProxy(t *testing.T) {
-	c, err := newNotifyClient(&Config{TelegramProxy: "socks5://127.0.0.1:1080"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	tr, ok := c.Transport.(*http.Transport)
-	if !ok || tr.Proxy == nil {
-		t.Fatal("应设置代理 transport")
-	}
-	req, _ := http.NewRequest(http.MethodGet, "https://api.telegram.org/", nil)
-	u, err := tr.Proxy(req)
-	if err != nil || u == nil || u.Host != "127.0.0.1:1080" || u.Scheme != "socks5" {
-		t.Fatalf("代理地址不对：%v %v", u, err)
+func TestQQInvalidTargetType(t *testing.T) {
+	c := newQQClient(&Config{QQTargetType: "invalid", QQTargetID: "x"}, &http.Client{})
+	if err := c.Send("x"); err == nil || !strings.Contains(err.Error(), "QQ_TARGET_TYPE") {
+		t.Fatalf("未知目标类型应报错，得到 %v", err)
 	}
 }
 
-func TestNewNotifyClientBadProxy(t *testing.T) {
-	if _, err := newNotifyClient(&Config{TelegramProxy: "://bad"}); err == nil {
-		t.Fatal("非法代理地址应报错")
+func TestSplitMessage(t *testing.T) {
+	if got := splitMessage("short", 2000); len(got) != 1 || got[0] != "short" {
+		t.Fatalf("短消息不该拆分：%v", got)
+	}
+	parts := splitMessage(strings.Repeat("a", 4500), 2000)
+	if len(parts) != 3 {
+		t.Fatalf("4500 字符应拆成 3 段，得到 %d", len(parts))
+	}
+	for _, p := range parts {
+		if len([]rune(p)) > 2000 {
+			t.Fatalf("分段超长：%d", len([]rune(p)))
+		}
 	}
 }
