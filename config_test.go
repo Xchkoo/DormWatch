@@ -80,6 +80,21 @@ func TestEnvNumber(t *testing.T) {
 	}
 }
 
+func TestNormalizeWebhookKey(t *testing.T) {
+	const key = "07ad566b-1111-2222-3333-444455556666"
+	cases := []struct{ in, want string }{
+		{key, key},
+		{"  " + key + "  ", key},
+		{"https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=" + key, key},
+		{"https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=" + key + "&foo=1", key},
+	}
+	for _, c := range cases {
+		if got := normalizeWebhookKey(c.in); got != c.want {
+			t.Errorf("normalizeWebhookKey(%q) = %q，期望 %q", c.in, got, c.want)
+		}
+	}
+}
+
 func TestLoadDotEnv(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, ".env")

@@ -1,0 +1,14 @@
+[Unit]
+Description=DormWatch 宿舍电费/水费余额监控
+
+[Service]
+Type=simple
+WorkingDirectory=%h/DormWatch
+ExecStart=%h/DormWatch/dormwatch
+Restart=always
+RestartSec=30
+NoNewPrivileges=true
+PrivateTmp=true
+
+[Install]
+WantedBy=default.target

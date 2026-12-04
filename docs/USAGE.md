@@ -217,6 +217,17 @@ sudo journalctl -u dormwatch -f
 */25 * * * * cd /opt/dormwatch && ./dormwatch --once >> monitor.log 2>&1
 ```
 
+**没有 root？** 二进制和 `.env` 放 `~/DormWatch`，用 `deploy/user/` 下的单元：
+
+```bash
+mkdir -p ~/.config/systemd/user
+cp deploy/user/* ~/.config/systemd/user/
+loginctl enable-linger "$USER"
+systemctl --user daemon-reload
+systemctl --user enable --now dormwatch.service dormwatch-probe.timer
+journalctl --user -u dormwatch -f
+```
+
 ---
 
 ## 7. 日常运维

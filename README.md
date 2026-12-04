@@ -54,6 +54,23 @@ sudo journalctl -u dormwatch -f
 */25 * * * * cd /opt/dormwatch && ./dormwatch --once >> monitor.log 2>&1
 ```
 
+### 没有 root 权限？用 systemd --user
+
+把二进制和 `.env` 放在 `~/DormWatch`，用仓库里的 user 单元，不需要 sudo：
+
+```bash
+mkdir -p ~/.config/systemd/user
+cp deploy/user/* ~/.config/systemd/user/
+loginctl enable-linger "$USER"     # 退出登录后继续跑，重启自动拉起（首次可能需要授权）
+systemctl --user daemon-reload
+systemctl --user enable --now dormwatch.service
+systemctl --user enable --now dormwatch-probe.timer
+systemctl --user status dormwatch
+journalctl --user -u dormwatch -f
+```
+
+> 没有 `enable-linger` 的权限就退回上面的 crontab，效果一样，只是没有自动重启。
+
 ## 配置项
 
 必填 5 个，其余都有默认值：

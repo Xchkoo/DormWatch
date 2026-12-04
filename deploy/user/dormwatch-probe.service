@@ -1,0 +1,9 @@
+[Unit]
+Description=DormWatch 凭证体检（不发送消息）
+
+[Service]
+Type=oneshot
+WorkingDirectory=%h/DormWatch
+ExecStart=%h/DormWatch/dormwatch probe
+NoNewPrivileges=true
+PrivateTmp=true

@@ -59,7 +59,7 @@ func loadConfig() (*Config, error) {
 	}
 
 	cfg := &Config{
-		WebhookKey:     env("WEBHOOK_KEY", ""),
+		WebhookKey:     normalizeWebhookKey(env("WEBHOOK_KEY", "")),
 		Cookie:         env("COOKIE", ""),
 		Token:          strings.TrimPrefix(env("IIOT_TOKEN", ""), "Bearer "),
 		LocationID:     envInt("LOCATION_ID", 0),
@@ -111,6 +111,20 @@ func loadConfig() (*Config, error) {
 		cfg.Interval = 5 * time.Minute
 	}
 	return cfg, nil
+}
+
+// normalizeWebhookKey 允许把整条 webhook 地址直接粘进 WEBHOOK_KEY。
+// 群机器人设置页给的是 https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=xxx，
+// 只填 xxx 才对；这里统一兜一下，省得 93000 invalid webhook url。
+func normalizeWebhookKey(s string) string {
+	s = strings.TrimSpace(s)
+	if i := strings.Index(s, "key="); i >= 0 {
+		s = s[i+len("key="):]
+		if j := strings.IndexAny(s, "&#"); j >= 0 {
+			s = s[:j]
+		}
+	}
+	return strings.TrimSpace(s)
 }
 
 // loadDotEnv 读取 KEY=VALUE 格式，已存在的环境变量优先（方便 systemd EnvironmentFile 覆盖）
