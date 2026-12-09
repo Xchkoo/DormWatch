@@ -69,7 +69,8 @@ func main() {
 
 func runOnce(cfg *Config, hc *http.Client, st *State) error {
 	api := newAPIClient(cfg)
-	elec, elecErr := api.electricity()
+	ei, elecChanged, elecErr := collectElectricity(cfg, api, st)
+	elec := ei.Balance
 	water, waterErr := api.water()
 
 	if elecErr != nil {
@@ -79,7 +80,7 @@ func runOnce(cfg *Config, hc *http.Client, st *State) error {
 		log.Printf("水费查询失败：%v", waterErr)
 	}
 
-	changed := false
+	changed := elecChanged
 
 	// 两个都挂 = 大概率登录态失效，连续 3 次才吵一次。
 	// 计数必须落盘，否则重启后永远凑不满 3 次。
@@ -105,6 +106,9 @@ func runOnce(cfg *Config, hc *http.Client, st *State) error {
 	elecText := "查询失败"
 	if elecErr == nil {
 		elecText = fmt.Sprintf("%.2f 元", elec)
+		if ei.HasEstimate {
+			elecText = fmt.Sprintf("%.2f 元（估算 %.2f）", elec, ei.Estimated)
+		}
 	}
 	waterText := "查询失败"
 	if waterErr == nil {
@@ -117,15 +121,37 @@ func runOnce(cfg *Config, hc *http.Client, st *State) error {
 			st.LastElec = elec
 			changed = true
 		}
+
+		today := time.Now().Format("2006-01-02")
+
+		// 结算停滞：每天最多一条，单独发，比“余额不足”更能说明问题
+		if ei.Stalled && st.StallAlertDay != today {
+			if sent, err := deliver(cfg, hc, stallContent(cfg, ei)); err != nil {
+				log.Printf("停滞告警发送失败：%v", err)
+			} else if sent {
+				st.StallAlertDay = today
+				changed = true
+			}
+		}
+
+		// 低余额判定：有估算值时以估算值为准
+		lowValue, lowHit := 0.0, false
 		switch {
-		case elec < cfg.ElecThreshold && !st.ElecAlerted:
-			if sent, err := deliver(cfg, hc, alertContent(cfg, "电费", elec, cfg.ElecThreshold)); err != nil {
+		case ei.HasEstimate && ei.Estimated < cfg.ElecThreshold:
+			lowValue, lowHit = ei.Estimated, true
+		case elec < cfg.ElecThreshold:
+			lowValue, lowHit = elec, true
+		}
+
+		switch {
+		case lowHit && !st.ElecAlerted && !ei.Stalled:
+			if sent, err := deliver(cfg, hc, richAlertContent(cfg, "电费", lowValue, cfg.ElecThreshold, ei)); err != nil {
 				log.Printf("告警发送失败：%v", err)
 			} else if sent {
 				st.ElecAlerted = true
 				changed = true
 			}
-		case elec >= cfg.ElecThreshold+cfg.ResetMargin && st.ElecAlerted:
+		case !lowHit && elec >= cfg.ElecThreshold+cfg.ResetMargin && st.ElecAlerted:
 			st.ElecAlerted = false
 			changed = true
 			log.Printf("电费已回升到 %.2f，告警重置", elec)
@@ -161,7 +187,7 @@ func runOnce(cfg *Config, hc *http.Client, st *State) error {
 			if waterErr == nil {
 				w = water
 			}
-			if sent, err := deliver(cfg, hc, dailyContent(cfg, elec, w)); err != nil {
+			if sent, err := deliver(cfg, hc, richDailyContent(cfg, ei, w)); err != nil {
 				log.Printf("日报发送失败：%v", err)
 			} else if sent {
 				st.LastDaily = today
@@ -172,7 +198,7 @@ func runOnce(cfg *Config, hc *http.Client, st *State) error {
 
 	if cfg.DryRun {
 		log.Printf("---- DRY RUN（本轮不推送、不改状态）----\n%s\n---------------------------------------------",
-			statusContent(cfg, elec, water, elecErr, waterErr))
+			richStatusContent(cfg, ei, water))
 	}
 
 	if changed {

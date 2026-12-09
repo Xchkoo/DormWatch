@@ -34,6 +34,12 @@ type Config struct {
 	WaterThreshold float64
 	ResetMargin    float64
 
+	// 电费估算：读数变量 + 电价 + 停滞判定
+	MeterVarID  int64
+	PricePerKWh float64
+	StallDays   int
+	AccountID   int64
+
 	Interval  time.Duration
 	DailyHour int
 
@@ -85,6 +91,10 @@ func loadConfig() (*Config, error) {
 		ElecThreshold:  envFloat("ELEC_THRESHOLD", 10),
 		WaterThreshold: envFloat("WATER_THRESHOLD", 5),
 		ResetMargin:    envFloat("RESET_MARGIN", 2),
+		MeterVarID:     int64(envInt("METER_VAR_ID", 0)),
+		PricePerKWh:    envFloat("PRICE_PER_KWH", 0.65),
+		StallDays:      envInt("STALL_DAYS", 2),
+		AccountID:      int64(envInt("ACCOUNT_ID", 0)),
 		Interval:       time.Duration(envInt("INTERVAL_SECS", 1500)) * time.Second,
 		DailyHour:      envInt("DAILY_REPORT_HOUR", -1),
 		StatePath:      env("STATE_PATH", "state.json"),

@@ -15,6 +15,14 @@ type State struct {
 	FailCount    int     `json:"fail_count"`
 	LastElec     float64 `json:"last_elec"`
 	LastWater    float64 `json:"last_water"`
+
+	// 结算锚点：最近一次余额变动（结算/充值）时的余额与读数
+	AnchorSet     bool    `json:"anchor_set"`
+	AnchorBalance float64 `json:"anchor_balance"`
+	AnchorReading float64 `json:"anchor_reading"`
+	AnchorTime    string  `json:"anchor_time"`
+	AccountID     int64   `json:"account_id"`
+	StallAlertDay string  `json:"stall_alert_day"`
 }
 
 func LoadState(path string) *State {

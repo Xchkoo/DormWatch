@@ -150,6 +150,122 @@ func (c *apiClient) water() (*Water, error) {
 }
 
 // waterWithToken 用已拿到的 token 查余额，供 probe 复用，避免一次体检登录两遍。
+// ---------------- 电表读数 / 结算信息（估算用） ----------------
+
+// postJSON 发原始 JSON 体（variables/values 要的是数组，不是对象）
+func (c *apiClient) postJSON(url, body string, out any) error {
+	req, err := http.NewRequest(http.MethodPost, url, strings.NewReader(body))
+	if err != nil {
+		return err
+	}
+	c.setHeaders(req)
+	req.Header.Set("Content-Type", "application/json")
+
+	resp, err := c.http.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+
+	if resp.StatusCode != http.StatusOK {
+		b, _ := io.ReadAll(io.LimitReader(resp.Body, 300))
+		return fmt.Errorf("HTTP %d：%s", resp.StatusCode, strings.TrimSpace(string(b)))
+	}
+	return json.NewDecoder(resp.Body).Decode(out)
+}
+
+// 电表累计读数（度）。varID 来自 METER_VAR_ID
+func (c *apiClient) meterReading(varID int64) (float64, error) {
+	if varID == 0 {
+		return 0, fmt.Errorf("未配置 METER_VAR_ID")
+	}
+	var r struct {
+		Result  string      `json:"result"`
+		Payload [][]*string `json:"payload"`
+	}
+	body := fmt.Sprintf(`[{"variableIds":[%d]}]`, varID)
+	if err := c.postJSON(elecBaseURL+"/api/v1.0/variables/values", body, &r); err != nil {
+		return 0, err
+	}
+	if r.Result != "success" || len(r.Payload) == 0 || len(r.Payload[0]) == 0 || r.Payload[0][0] == nil {
+		return 0, fmt.Errorf("电表读数返回为空")
+	}
+	v, err := strconv.ParseFloat(strings.TrimSpace(*r.Payload[0][0]), 64)
+	if err != nil {
+		return 0, fmt.Errorf("电表读数解析失败：%q", *r.Payload[0][0])
+	}
+	return v, nil
+}
+
+// 最近一条账户流水（结算 / 充值）
+func (c *apiClient) lastAccountLog(accountID int64) (time.Time, string, float64, error) {
+	var r struct {
+		Embedded struct {
+			Logs []struct {
+				UpdateTime string  `json:"updateTime"`
+				Type       string  `json:"type"`
+				Amount     float64 `json:"amount"`
+				Comment    string  `json:"comment"`
+			} `json:"accountLogs"`
+		} `json:"_embedded"`
+	}
+	u := fmt.Sprintf("%s/api/v1.0/accountLogs?accountId=%d&size=1&sort=id,desc", elecBaseURL, accountID)
+	if err := c.getJSON(u, &r); err != nil {
+		return time.Time{}, "", 0, err
+	}
+	if len(r.Embedded.Logs) == 0 {
+		return time.Time{}, "", 0, fmt.Errorf("没有流水记录")
+	}
+	l := r.Embedded.Logs[0]
+	t, err := time.ParseInLocation("2006-01-02 15:04:05", l.UpdateTime, time.Local)
+	if err != nil {
+		return time.Time{}, l.Comment, l.Amount, nil
+	}
+	return t, l.Comment, l.Amount, nil
+}
+
+// 由房间反查电费账户 id
+func (c *apiClient) findAccountID(locationID int) (int64, error) {
+	loc := url.QueryEscape(fmt.Sprintf("%s/api/v1.0/locations/%d", elecBaseURL, locationID))
+	u := elecBaseURL + "/api/v1.0/accounts/search/findAccountByLocationsContaining?location=" + loc
+	var r struct {
+		ID int64 `json:"id"`
+	}
+	if err := c.getJSON(u, &r); err != nil {
+		return 0, err
+	}
+	if r.ID == 0 {
+		return 0, fmt.Errorf("未找到账户")
+	}
+	return r.ID, nil
+}
+
+// 用最近几天的日消费反推单价（元/度）
+func (c *apiClient) pricePerKWh(locationID int) (float64, error) {
+	var r struct {
+		Embedded struct {
+			Days []struct {
+				Consume float64 `json:"consume"`
+				Amount  float64 `json:"amount"`
+			} `json:"consumptionDays"`
+		} `json:"_embedded"`
+	}
+	u := fmt.Sprintf("%s/api/v1.0/consumptionDays?locationId=%d&size=5&sort=time,desc", elecBaseURL, locationID)
+	if err := c.getJSON(u, &r); err != nil {
+		return 0, err
+	}
+	var sumC, sumA float64
+	for _, d := range r.Embedded.Days {
+		sumC += d.Consume
+		sumA += d.Amount
+	}
+	if sumC <= 0 {
+		return 0, fmt.Errorf("消费数据不足")
+	}
+	return sumA / sumC, nil
+}
+
+// waterWithToken 用已拿到的 token 查余额，供 probe 复用，避免一次体检登录两遍。
 func (c *apiClient) waterWithToken(token string) (*Water, error) {
 	if c.cfg.WaterAddr == "" {
 		return nil, fmt.Errorf("没有配置 WATER_ADDR（水表所在房间）")
